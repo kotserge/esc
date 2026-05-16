@@ -23,7 +23,7 @@ fn life(world: &World) -> Vec<Proposal> {
         })
         .collect();
 
-    let (w, h) = world.metadata.size;
+    let (w, h) = world.bounds.as_ref().expect("grid bounds required").size;
     let (w, h) = (w as i32, h as i32);
 
     world
@@ -80,11 +80,10 @@ impl<C: Component> Reducer<C> for LastWriteWins {
 
 #[test]
 fn blinker_oscillates_with_period_two() {
-    let mut world = World::new(Metadata {
+    let mut world = World::new(Some(Bounds {
         size: (5, 5),
         boundary: BoundaryConditions::Periodic,
-        extra: HashMap::new(),
-    });
+    }));
 
     // Spawn an entity at every grid coordinate.
     // Mark a vertical 3-cell line as alive — this is the blinker.

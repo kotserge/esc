@@ -25,7 +25,7 @@ This design means systems can run in any order (and conceptually in parallel —
 
 ### Module layout
 
-- `world.rs` — `World` stores components in a `HashMap<TypeId, HashMap<EntityId, Box<dyn Any>>>` (column-per-component-type). `Metadata` carries context (`size`, `BoundaryConditions`) that systems can interpret if they need it; the world itself does not branch on these fields. The same `Metadata` can describe a discrete grid (Conway-style cellular automaton) or a continuous bounded region (e.g. a ball bouncing under gravity, where `size` is the bounding box and `Reflective` means walls bounce). Interpretation lives entirely in user systems.
+- `world.rs` — `World` stores components in a `HashMap<TypeId, HashMap<EntityId, Box<dyn Any>>>` (column-per-component-type). `World::new` takes `Option<Bounds>`: `None` for an unconstrained space, `Some(Bounds { size, boundary })` for a confined one. `Bounds` is an **optional restriction on the space** — the world itself does not branch on it; systems read `world.bounds` and decide what `size` and `BoundaryConditions` mean for them (cell count + coordinate wrap for a discrete grid, bounding box + wall-bounce for a continuous region with a ball under gravity, etc.).
 - `query.rs` — `Query` filters by `with::<C>()` / `without::<C>()`. Picks the smallest matching column as the candidate set for iteration.
 - `system.rs` — `System` trait + blanket impl for `Fn(&World) -> Vec<Proposal>` so plain functions work as systems. `Proposal::spawn()` returns a `SpawnBuilder`.
 - `reducer.rs` — `Reducer<C>` trait. Tests define a `LastWriteWins` reducer; there are no built-in reducers.

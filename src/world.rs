@@ -3,16 +3,16 @@ use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 
 pub struct World {
-    pub metadata: Metadata,
+    pub bounds: Option<Bounds>,
     next_id: u64,
     entities: HashSet<EntityId>,
     columns: HashMap<TypeId, HashMap<EntityId, Box<dyn Any + Send + Sync>>>,
 }
 
 impl World {
-    pub fn new(metadata: Metadata) -> Self {
+    pub fn new(bounds: Option<Bounds>) -> Self {
         Self {
-            metadata,
+            bounds,
             next_id: 0,
             entities: HashSet::new(),
             columns: HashMap::new(),
@@ -127,8 +127,7 @@ pub enum BoundaryConditions {
 }
 
 #[derive(Debug, Clone)]
-pub struct Metadata {
+pub struct Bounds {
     pub size: (usize, usize),
     pub boundary: BoundaryConditions,
-    pub extra: HashMap<String, String>,
 }

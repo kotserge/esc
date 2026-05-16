@@ -13,5 +13,5 @@ pub mod prelude {
     pub use crate::reducer::{ComponentChange, Reducer};
     pub use crate::schedule::Schedule;
     pub use crate::system::{Proposal, System};
-    pub use crate::world::{BoundaryConditions, Metadata, World};
+    pub use crate::world::{BoundaryConditions, Bounds, World};
 }
