@@ -8,6 +8,14 @@ pub struct Query<'w> {
 }
 
 impl<'w> Query<'w> {
+    pub fn new(world: &'w World) -> Self {
+        Self {
+            world,
+            with: Vec::new(),
+            without: Vec::new(),
+        }
+    }
+
     pub fn with<C: Component>(mut self) -> Self {
         self.with.push(TypeId::of::<C>());
         self
