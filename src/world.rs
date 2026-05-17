@@ -28,6 +28,7 @@ impl World {
     }
 
     pub fn despawn(&mut self, entity: EntityId) {
+        self.entities.remove(&entity);
         for column in self.columns.values_mut() {
             column.remove(&entity);
         }
