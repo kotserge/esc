@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - Build: `cargo build`
 - Test (all): `cargo test`
-- Single test: `cargo test --test it-conway-game-of-live blinker_oscillates_with_period_two`
+- Single test: `cargo test --test it-conway-game-of-life blinker_oscillates_with_period_two`
 - Lint: `cargo clippy --all-targets -- -D warnings`
 - Format: `cargo fmt`
 
@@ -16,28 +16,33 @@ Rust edition 2024, no external dependencies.
 
 ESC is an ECS variant whose distinguishing feature is **proposal-based mutation with per-component reducers**. Understanding this flow is the key to working in this repo:
 
-1. **Systems are read-only.** `System::run(&World) -> Vec<Proposal>` — a system never mutates the world. It inspects it via `world.query()` and emits `Proposal`s (`Set`, `Remove`, `Spawn`, `Despawn`).
+1. **Systems are read-only.** `System::run(&World) -> Vec<Proposal>` — a system never mutates the world. It inspects it via `world.query()` and emits `Proposal`s, built via the constructors `Proposal::set` / `Proposal::remove` / `Proposal::spawn(bundle)` / `Proposal::despawn`. The `Proposal` enum's internals are private; users construct and the scheduler matches.
 2. **Schedule collects proposals from all systems**, then buckets `Set`/`Remove` proposals by `(TypeId, EntityId)`.
-3. **Reducers resolve conflicts.** For each `(component_type, entity)` group, the registered `Reducer<C>` collapses the list of `ComponentChange<C>` (plus the current value) into the next value. Reducers must be registered per component type via `Schedule::reducer::<C, _>(...)` — `tick` panics if a proposal targets a component with no registered reducer.
+3. **Reducers resolve conflicts.** For each `(component_type, entity)` group, the registered `Reducer<C>` collapses the list of `ComponentChange<C>` (plus the current value) into the next value. Reducers must be registered per component type via `Schedule::reducer::<C, _>(...)` — `step` panics if a proposal targets a component with no registered reducer.
 4. **Mutation is applied sequentially after reduction.** Spawns happen last; despawns are processed before reduction so proposals targeting despawned entities are dropped.
 
-This design means systems can run in any order (and conceptually in parallel — the schedule comment says "parallel over systems / parallel over groups" though current impl is sequential) because the reducer is the single point that decides what the final value is when multiple systems touch the same component on the same entity in one tick.
+Scheduling is sequential today. `Send + Sync` bounds are kept on `System` / `Component` / `Reducer` so introducing parallelism later is a non-breaking change; `tests/it-thread-safety.rs` locks the invariant in with a compile-time assertion.
 
 ### Module layout
 
-- `world.rs` — `World` stores components in a `HashMap<TypeId, HashMap<EntityId, Box<dyn Any>>>` (column-per-component-type). `World::new` takes `Option<Bounds>`: `None` for an unconstrained space, `Some(Bounds { size, boundary })` for a confined one. `Bounds` is an **optional restriction on the space** — the world itself does not branch on it; systems read `world.bounds` and decide what `size` and `BoundaryConditions` mean for them (cell count + coordinate wrap for a discrete grid, bounding box + wall-bounce for a continuous region with a ball under gravity, etc.).
-- `query.rs` — `Query` filters by `with::<C>()` / `without::<C>()`. Picks the smallest matching column as the candidate set for iteration.
-- `system.rs` — `System` trait + blanket impl for `Fn(&World) -> Vec<Proposal>` so plain functions work as systems. `Proposal::spawn()` returns a `SpawnBuilder`.
+Modules under `src/` are private; the public surface is the `pub use`s and the `prelude` in `lib.rs`.
+
+- `world.rs` — `World` stores components in a `HashMap<TypeId, HashMap<EntityId, AnyComponent>>` (column-per-component-type). `World::new()` creates an empty world. Arbitrary user-defined data can be attached via `world.insert_resource(r)` and retrieved with `world.resource::<R>()` — resources are type-erased singletons keyed by `TypeId`, read-only during system execution. The framework itself does not interpret resources; systems do.
+- `query.rs` — `Query` filters by `with::<C>()` / `without::<C>()`. Picks the smallest matching column as the candidate set. Iteration via `IntoIterator` (named `QueryIter`), so both `for view in query` and `query.into_iter().map(...)` work.
+- `system.rs` — `System` trait + blanket impl for `Fn(&World) -> Vec<Proposal>` so plain functions work as systems. `Proposal` is a public newtype around a private `ProposalKind`; the only public construction path is the constructors.
 - `reducer.rs` — `Reducer<C>` trait. Tests define a `LastWriteWins` reducer; there are no built-in reducers.
-- `schedule.rs` — orchestrates the tick. The `ErasedReducer` / `Erased<C, R>` machinery is how typed reducers get stored behind a single `HashMap<TypeId, _>`.
-- `entity.rs`, `component.rs` — `EntityId(u64)` and a blanket `Component` impl for any `Any + Send + Sync + Clone + 'static`.
+- `schedule.rs` — orchestrates the step.
+- `resource.rs` — `Resource` trait (blanket impl for `Any + Send + Sync + 'static`) and `Resources` storage struct. Resources are world-level singletons keyed by `TypeId`.
+- `erased.rs` — private module owning the type-erasure machinery: `AnyComponent`, `AnyResource`, `Erased<C, R>`, `ErasedReducer`, `ChangeErased`.
+- `bundle.rs` — `ComponentBundle::new().with(c1).with(c2)` is how components are gathered for both `World::spawn(bundle)` and `Proposal::spawn(bundle)`.
+- `entity.rs`, `component.rs` — `EntityId` (opaque token, inner `u64` is `pub(crate)`) and a blanket `Component` impl for any `Any + Send + Sync + 'static`.
 
 ### Usage pattern
 
-The Conway's Game of Life integration test (`tests/it-conway-game-of-live.rs`) is the canonical example. Read it before designing changes to systems, proposals, or scheduling — it exercises spawn at construction time, read-only system functions, and a `LastWriteWins` reducer. Note that the grid + periodic wrap in that test is implemented by the user's `life` system reading `world.metadata`; it is not behavior the framework provides.
+The Conway's Game of Life integration test (`tests/it-conway-game-of-life.rs`) is the canonical example. Read it before designing changes to systems, proposals, or scheduling — it exercises spawn at construction time, read-only system functions, and a `LastWriteWins` reducer. The grid + periodic wrap is implemented by the user's `life` system reading `world.resource::<GridBounds2D>()` (a type defined in the test file and inserted as a resource); it is not behavior the framework provides.
 
-Public API is re-exported from `esc_framework::prelude::*`.
+Public API is re-exported from `esc_framework::prelude::*`. Module paths (`esc_framework::world::World`) are not part of the public API — import from the crate root or the prelude.
 
-### Known TODOs in code
+### API surface discipline
 
-`SpawnBuilder` (in `system.rs`) and `EntityBuilder` (in `world.rs`) both build a list of `(TypeId, component)` and are flagged as collapsible. If you touch either, consider unifying them.
+When adding or changing user-facing types, follow the principle established in `docs/refactor/1-structure/`: if a user can build, observe, or consume an item through public constructors and methods, the internals stay closed. Variant fields, internal IDs, helper module names, and the type-erasure boxes are all closed today.

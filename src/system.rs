@@ -1,10 +1,10 @@
-use crate::{component::Component, entity::EntityId, world::World};
-use std::any::{Any, TypeId};
+use crate::{
+    bundle::ComponentBundle, component::Component, entity::EntityId, erased::AnyComponent,
+    world::World,
+};
+use std::any::TypeId;
 
 pub trait System: Send + Sync {
-    fn name(&self) -> &str {
-        std::any::type_name::<Self>()
-    }
     fn run(&self, world: &World) -> Vec<Proposal>;
 }
 
@@ -17,18 +17,20 @@ where
     }
 }
 
-pub enum Proposal {
+pub struct Proposal(pub(crate) ProposalKind);
+
+pub(crate) enum ProposalKind {
     Set {
         entity: EntityId,
         type_id: TypeId,
-        value: Box<dyn Any + Send + Sync>,
+        value: AnyComponent,
     },
     Remove {
         entity: EntityId,
         type_id: TypeId,
     },
     Spawn {
-        components: Vec<(TypeId, Box<dyn Any + Send + Sync>)>,
+        bundle: ComponentBundle,
     },
     Despawn {
         entity: EntityId,
@@ -37,39 +39,22 @@ pub enum Proposal {
 
 impl Proposal {
     pub fn set<C: Component>(entity: EntityId, c: C) -> Self {
-        Self::Set {
+        Proposal(ProposalKind::Set {
             entity,
             type_id: TypeId::of::<C>(),
             value: Box::new(c),
-        }
+        })
     }
     pub fn remove<C: Component>(entity: EntityId) -> Self {
-        Self::Remove {
+        Proposal(ProposalKind::Remove {
             entity,
             type_id: TypeId::of::<C>(),
-        }
+        })
     }
     pub fn despawn(entity: EntityId) -> Self {
-        Self::Despawn { entity }
+        Proposal(ProposalKind::Despawn { entity })
     }
-    pub fn spawn() -> SpawnBuilder {
-        SpawnBuilder::default()
-    }
-}
-
-// TODO SKO: This seems to be collapsable with EntityBuilder at World
-#[derive(Default)]
-pub struct SpawnBuilder {
-    components: Vec<(TypeId, Box<dyn Any + Send + Sync>)>,
-}
-impl SpawnBuilder {
-    pub fn with<C: Component>(mut self, c: C) -> Self {
-        self.components.push((TypeId::of::<C>(), Box::new(c)));
-        self
-    }
-    pub fn build(self) -> Proposal {
-        Proposal::Spawn {
-            components: self.components,
-        }
+    pub fn spawn(bundle: ComponentBundle) -> Self {
+        Proposal(ProposalKind::Spawn { bundle })
     }
 }

@@ -8,7 +8,7 @@ pub struct Query<'w> {
 }
 
 impl<'w> Query<'w> {
-    pub fn new(world: &'w World) -> Self {
+    pub(crate) fn new(world: &'w World) -> Self {
         Self {
             world,
             with: Vec::new(),
@@ -16,24 +16,30 @@ impl<'w> Query<'w> {
         }
     }
 
+    #[must_use]
     pub fn with<C: Component>(mut self) -> Self {
         self.with.push(TypeId::of::<C>());
         self
     }
 
+    #[must_use]
     pub fn without<C: Component>(mut self) -> Self {
         self.without.push(TypeId::of::<C>());
         self
     }
+}
 
-    pub fn iter(self) -> impl Iterator<Item = EntityView<'w>> + 'w {
+impl<'w> IntoIterator for Query<'w> {
+    type Item = EntityView<'w>;
+    type IntoIter = QueryIter<'w>;
+    fn into_iter(self) -> Self::IntoIter {
         let Query {
             world,
             with,
             without,
         } = self;
 
-        let candidate_set: Box<dyn Iterator<Item = EntityId> + 'w> = if with.is_empty() {
+        let candidates: Box<dyn Iterator<Item = EntityId> + 'w> = if with.is_empty() {
             Box::new(world.entities())
         } else {
             match with
@@ -46,26 +52,55 @@ impl<'w> Query<'w> {
             }
         };
 
-        candidate_set
-            .filter(move |&e| {
-                let has_all = with
-                    .iter()
-                    .all(|tid| world.column(tid).map_or(false, |c| c.contains_key(&e)));
-                let has_none = without
-                    .iter()
-                    .all(|tid| world.column(tid).map_or(true, |c| !c.contains_key(&e)));
-                has_all && has_none
-            })
-            .map(move |id| EntityView { id, world })
+        QueryIter {
+            world,
+            with,
+            without,
+            candidates,
+        }
+    }
+}
+
+pub struct QueryIter<'w> {
+    world: &'w World,
+    with: Vec<TypeId>,
+    without: Vec<TypeId>,
+    candidates: Box<dyn Iterator<Item = EntityId> + 'w>,
+}
+
+impl<'w> Iterator for QueryIter<'w> {
+    type Item = EntityView<'w>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for e in self.candidates.by_ref() {
+            let has_all = self
+                .with
+                .iter()
+                .all(|tid| self.world.column(tid).is_some_and(|c| c.contains_key(&e)));
+            let has_none = self
+                .without
+                .iter()
+                .all(|tid| self.world.column(tid).is_none_or(|c| !c.contains_key(&e)));
+            if has_all && has_none {
+                return Some(EntityView {
+                    id: e,
+                    world: self.world,
+                });
+            }
+        }
+        None
     }
 }
 
 pub struct EntityView<'w> {
-    pub id: EntityId,
+    id: EntityId,
     world: &'w World,
 }
 
 impl<'w> EntityView<'w> {
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
     pub fn get<C: Component>(&self) -> Option<&C> {
         self.world.get::<C>(self.id)
     }
