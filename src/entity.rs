@@ -1,2 +1,2 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EntityId(pub u64);
+pub struct EntityId(pub(crate) u64);
