@@ -1,4 +1,4 @@
 use std::any::Any;
 
-pub trait Component: Any + Send + Sync + Clone + 'static {}
-impl<T: Any + Send + Sync + Clone + 'static> Component for T {}
+pub trait Component: Any + Send + Sync + 'static {}
+impl<T: Any + Send + Sync + 'static> Component for T {}
