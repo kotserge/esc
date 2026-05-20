@@ -22,9 +22,9 @@ fn position_reducer(
     let mut next = current.copied().unwrap_or_default();
     for change in changes {
         match change {
-            ComponentChange::Set(p) => {
-                next.x += p.x;
-                next.y += p.y;
+            ComponentChange::Set(position) => {
+                next.x += position.x;
+                next.y += position.y;
             }
             ComponentChange::Remove => return None,
         }
@@ -35,9 +35,11 @@ fn position_reducer(
 #[test]
 fn single_system_translation_accumulates() {
     let mut world = World::new();
-    let id = world.spawn(Components::new().with(Position::default()));
+    let id = world.spawn(ComponentBundle::new().with(Position::default()));
 
-    let schedule = Schedule::new().system(translate).reducer(position_reducer);
+    let schedule = Schedule::new()
+        .with_system(translate)
+        .with_reducer(position_reducer);
 
     assert_eq!(
         world.get::<Position>(id),

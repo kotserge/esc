@@ -1,21 +1,31 @@
+//! Resources — type-keyed singletons stored on the world, read-only during a step.
+
 use crate::erased::AnyResource;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
-pub trait Resource: Any + Send + Sync + 'static {}
-impl<T: Any + Send + Sync + 'static> Resource for T {}
+/// Marker trait for any type usable as a resource.
+///
+/// Blanket-implemented for every `'static` type that is `Send + Sync`.
+pub trait Resource: Any + Send + Sync {}
+impl<T: Any + Send + Sync> Resource for T {}
 
+/// Holds at most one value per resource type, keyed by [`TypeId`].
 #[derive(Default)]
 pub(crate) struct Resources {
-    map: HashMap<TypeId, AnyResource>,
+    by_type: HashMap<TypeId, AnyResource>,
 }
 
 impl Resources {
-    pub(crate) fn insert<R: Resource>(&mut self, r: R) {
-        self.map.insert(TypeId::of::<R>(), Box::new(r));
+    /// Inserts a resource, returning the previous value if one was present.
+    pub(crate) fn insert<R: Resource>(&mut self, resource: R) -> Option<R> {
+        self.by_type
+            .insert(TypeId::of::<R>(), Box::new(resource))
+            .map(|previous| *previous.downcast::<R>().unwrap())
     }
 
+    /// Borrows the resource of type `R`, if present.
     pub(crate) fn get<R: Resource>(&self) -> Option<&R> {
-        self.map.get(&TypeId::of::<R>())?.downcast_ref::<R>()
+        self.by_type.get(&TypeId::of::<R>())?.downcast_ref::<R>()
     }
 }

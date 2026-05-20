@@ -40,9 +40,9 @@ fn position_reducer(
     let mut next = current.copied().unwrap_or_default();
     for change in changes {
         match change {
-            ComponentChange::Set(p) => {
-                next.x += p.x;
-                next.y += p.y;
+            ComponentChange::Set(position) => {
+                next.x += position.x;
+                next.y += position.y;
             }
             ComponentChange::Remove => return None,
         }
@@ -53,13 +53,13 @@ fn position_reducer(
 #[test]
 fn three_systems_accumulate_position_deltas() {
     let mut world = World::new();
-    let id = world.spawn(Components::new().with(Position::default()));
+    let id = world.spawn(ComponentBundle::new().with(Position::default()));
 
     let schedule = Schedule::new()
-        .system(move_east)
-        .system(move_north)
-        .system(move_north_east_east)
-        .reducer::<Position, _>(position_reducer);
+        .with_system(move_east)
+        .with_system(move_north)
+        .with_system(move_north_east_east)
+        .with_reducer::<Position, _>(position_reducer);
 
     schedule.step(&mut world);
     assert_eq!(world.get::<Position>(id), Some(&Position { x: 3, y: 2 }));
