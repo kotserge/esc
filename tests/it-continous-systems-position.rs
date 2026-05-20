@@ -15,12 +15,29 @@ fn translate(world: &World) -> Vec<Proposal> {
         .collect()
 }
 
+fn reducer(
+    current: Option<&Position>,
+    changes: Vec<ComponentChange<Position>>,
+) -> Option<Position> {
+    let mut next = current.copied().unwrap_or_default();
+    for change in changes {
+        match change {
+            ComponentChange::Set(p) => {
+                next.x += p.x;
+                next.y += p.y;
+            }
+            ComponentChange::Remove => return None,
+        }
+    }
+    Some(next)
+}
+
 #[test]
 fn two_systems_move_position_on_independent_axes() {
     let mut world = World::new();
     let id = world.spawn(ComponentBundle::new().with(Position::default()));
 
-    let schedule = Schedule::new().system(translate);
+    let schedule = Schedule::new().system(translate).reducer(reducer);
 
     assert_eq!(
         world.get::<Position>(id),
