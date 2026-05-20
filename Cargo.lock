@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "esc-framework"
+name = "esc"
 version = "0.1.0"

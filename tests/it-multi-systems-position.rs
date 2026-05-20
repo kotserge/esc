@@ -1,4 +1,4 @@
-use esc_framework::prelude::*;
+use esc::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Position {

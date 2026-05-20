@@ -1,4 +1,4 @@
-use esc_framework::prelude::*;
+use esc::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 // Components

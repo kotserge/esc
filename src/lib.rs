@@ -29,7 +29,7 @@ pub use crate::schedule::Schedule;
 pub use crate::system::System;
 pub use crate::world::World;
 
-/// Re-exports the full public API for `use esc_framework::prelude::*;`.
+/// Re-exports the full public API for `use esc::prelude::*;`.
 pub mod prelude {
     pub use crate::component::{Component, ComponentBundle, ComponentChange};
     pub use crate::entity::EntityId;
