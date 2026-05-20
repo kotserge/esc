@@ -21,7 +21,7 @@ Every `pub` item is a maintenance contract. After this pass, the rule is:
 
 Concretely, that means:
 
-- Module paths are not API — only re-exports at the crate root are. Users import from `esc_framework::prelude` or `esc_framework::{World, Schedule, …}`, never `esc_framework::world::World`.
+- Module paths are not API — only re-exports at the crate root are. Users import from `esc::prelude` or `esc::{World, Schedule, …}`, never `esc::world::World`.
 - User-facing types expose accessor methods, not fields. `EntityId`'s inner `u64`, `EntityView`'s `id` field, and `Proposal`'s variant fields all close up.
 - Constructors that exist only so the framework itself can build the type (e.g. `Query::new`) become `pub(crate)`.
 - Internal helper types (`AnyComponent`, `Erased<C, R>`, `ErasedReducer`, the boxed-bundle storage) are not re-exported.
@@ -117,10 +117,10 @@ Defined, unused.
 
 ### D7 — Module visibility: `pub mod` vs private modules + `pub use`
 
-Today `src/lib.rs:1-7` declares every module `pub`, so the file layout doubles as API. `esc_framework::world::World` is a legal import alongside `esc_framework::prelude::*`. That ties module names — and the existence of `world.rs` vs `entity.rs` vs a future `storage/mod.rs` — to backwards compatibility.
+Today `src/lib.rs:1-7` declares every module `pub`, so the file layout doubles as API. `esc::world::World` is a legal import alongside `esc::prelude::*`. That ties module names — and the existence of `world.rs` vs `entity.rs` vs a future `storage/mod.rs` — to backwards compatibility.
 
 - **Option A — Keep `pub mod …`.** Two valid import paths per type. Maximum flexibility for users.
-- **Option B — Make modules `pub(crate)` (or just `mod`), re-export types at the crate root.** One canonical import path per type (`use esc_framework::World;`), and the `prelude` stays as the bulk-import convenience. Module names become free to change.
+- **Option B — Make modules `pub(crate)` (or just `mod`), re-export types at the crate root.** One canonical import path per type (`use esc::World;`), and the `prelude` stays as the bulk-import convenience. Module names become free to change.
 
 **Recommendation: B.** Pairs directly with the guiding principle. The `prelude` becomes the documented user surface; everything outside it is "you're holding it wrong." Internal module reshuffling (e.g. D8) becomes a no-op for downstream users.
 
@@ -171,6 +171,47 @@ After all types stabilized, audit which re-exports users actually need to name i
 
 **Recommendation: remove `EntityView` and `QueryIter`.** Both are implementation details of the query system that users receive but never name. Note: ok
 
+### D12 — `Reducer` from a plain function
+
+`System` has a blanket impl for `Fn(&World) -> Vec<Proposal>`, so a system can be a bare function. `Reducer<C>` had no equivalent.
+
+- **Option A — Trait-object only.** Every reducer is a named type implementing `Reducer<C>`.
+- **Option B — Add a blanket impl** for `Fn(Option<&C>, Vec<ComponentChange<C>>) -> Option<C>`, so a closure or `fn` is a reducer.
+
+**Recommendation: B.** Symmetry with `System`; the test reducer becomes a free `last_write_wins` function instead of a `LastWriteWins` unit struct. Note: ok
+
+### D13 — Document the public API
+
+The crate shipped with no doc comments.
+
+**Recommendation: add `//!` headers on every module and `///` comments on every public item** (plus short notes on the internal `erased.rs` machinery), and add `cargo doc` with warnings denied to the verification gate. Note: ok
+
+### D14 — Idiomatic naming pass
+
+An audit against the Rust API guidelines flagged several non-idiomatic names.
+
+**Recommendation: rename them all.**
+
+- `Schedule::tick` → `step`; `Schedule::system` / `reducer` → `with_system` / `with_reducer` (verb-prefixed builders, like `Query::with`).
+- `World` keyed accessors → `get` / `insert` / `remove` / `contains` (mirroring `HashMap`); entity-liveness → `exists`; resource accessors stay qualified (`insert_resource` / `resource`).
+- `insert` and `insert_resource` return the displaced value (`Option<_>`), like `HashMap::insert`.
+- `Components` → `ComponentBundle` (singular type name); `ChangeErased` → `ErasedChange` (consistent `Erased*` prefix).
+- Drop the redundant `'static` from `Component` / `Resource` (`Any` already implies it); move the `Component` bound off the `ComponentChange` enum definition.
+
+Only the `insert` return value is a behavior change; the rest are pure renames. Note: ok
+
+### D15 — Descriptive identifiers
+
+Local bindings and parameters used terse abbreviations (`tid`, `e`, `c`, `v`, …).
+
+**Recommendation: expand every value binding to a full word** across `src/` and `tests/` (`tid` → `type_id`, `e` → `entity`, and so on). Single-letter generic type parameters (`C`, `R`, `S`) and the `'w` lifetime stay — those are idiomatic. `Erased` also becomes a named-field struct (no `self.0`), and `Resources`' field is renamed `by_type`. Note: ok
+
+### D16 — Rename the crate to `esc`
+
+The package was `esc-framework`, though the crate doc and prose already call it "ESC".
+
+**Recommendation: rename the package to `esc`** so imports read `use esc::prelude::*;`. The repository directory keeps its name — renaming it is a filesystem move outside the crate. Note: ok
+
 ## Sequencing notes / risk
 
 - §1, §5, §12 are entangled: unifying the builders means choosing the shape of `Proposal::Spawn`'s payload, which means deciding D3 first.
@@ -181,6 +222,7 @@ After all types stabilized, audit which re-exports users actually need to name i
 - §14's filename rename is a `git mv` plus a one-line edit in `CLAUDE.md`. Keep it in its own commit so the rename is reviewable.
 - D10 (resources) supersedes D2's `Shape` — the single-slot shape was an intermediate step that was generalized immediately after landing.
 - D11 (tighten re-exports) should come last — after all types are stable, audit what users actually need to name.
+- D12–D16 are post-plan: closure reducers, documentation, the idiomatic-naming pass, descriptive identifiers, and the crate rename landed after steps 1–12 and are appended here to keep the record complete.
 
 ## What `plan.md` will contain
 
@@ -198,5 +240,10 @@ Assuming the recommendations above stand, `plan.md` will lay out, in order:
 10. `Query` ergonomics (§10 / D5).
 11. Generalize `Shape` to typed resources (D10): replace single-slot `Shape` with multi-slot `Resource` system, extract `resource.rs` module, add `AnyResource` alias to `erased.rs`.
 12. Tighten public re-exports (D11): remove `EntityView` and `QueryIter` from crate root and prelude.
+13. `Reducer` from a plain function (D12).
+14. Document the public API (D13).
+15. Idiomatic naming pass (D14).
+16. Descriptive identifiers (D15).
+17. Rename the crate to `esc` (D16).
 
-D4 (system-signature change) is deferred per the inline note. Each step is self-contained and leaves `cargo test` + `cargo clippy --all-targets -- -D warnings` green.
+D4 (system-signature change) is deferred per the inline note. Each step is self-contained and leaves `cargo test` and `cargo clippy --all-targets -- -D warnings` green — and, from step 14 on, `cargo doc` with warnings denied.

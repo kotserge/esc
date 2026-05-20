@@ -15,6 +15,11 @@ Decisions baked in:
 - D9: close `EntityId.0`, `EntityView.id`, `Query::new` (plus already-covered `Proposal` variants and `AnyComponent`).
 - D10: generalize single-slot `Shape` to multi-slot typed resources (`Resource` trait, `Resources` struct, `resource.rs` module).
 - D11: tighten public re-exports — remove `EntityView` and `QueryIter` from crate root and prelude.
+- D12: add a blanket `Reducer` impl so closures and `fn`s are reducers.
+- D13: document every public item; `cargo doc` (warnings denied) joins the verification gate.
+- D14: idiomatic-naming pass — `tick`→`step`, `with_system`/`with_reducer`, `World` accessors, `ComponentBundle`, `ErasedChange`, drop redundant `'static`, `insert` returns the displaced value.
+- D15: expand abbreviated identifiers to full words.
+- D16: rename the crate `esc-framework` → `esc`.
 
 Guiding principle (from `research.md`): if a user can build, observe, or consume an item through public constructors and methods, the internals stay closed.
 
@@ -60,8 +65,8 @@ Changes:
     ```
     (Note: `SpawnBuilder`, `Bounds`, `BoundaryConditions` will be deleted in later steps; the re-exports are removed in those steps. They're listed here to keep this step minimal.)
   - The `pub mod prelude { … }` block stays — it remains the canonical bulk import.
-- Re-export `EntityView` (currently reachable only via `esc_framework::query::EntityView`; the prelude doesn't include it). Add to both crate-root re-exports and the prelude.
-- After this step, `use esc_framework::world::World;` no longer compiles for external code, but `use esc_framework::World;` and `use esc_framework::prelude::*;` do.
+- Re-export `EntityView` (currently reachable only via `esc::query::EntityView`; the prelude doesn't include it). Add to both crate-root re-exports and the prelude.
+- After this step, `use esc::world::World;` no longer compiles for external code, but `use esc::World;` and `use esc::prelude::*;` do.
 
 Verify: tests + clippy + fmt green. Internal `use crate::component::…` etc. continue to work unchanged; only the *public* paths shift.
 
@@ -154,7 +159,7 @@ Changes:
 - `src/schedule.rs`: at the top of `tick`, replace the two "parallel over …" comments (lines 46 and 86) with a single one-line comment stating that scheduling is currently sequential and the `Send + Sync` bounds are kept so future parallelism is a non-breaking change.
 - New file `tests/it-thread-safety.rs`:
   ```rust
-  use esc_framework::prelude::*;
+  use esc::prelude::*;
 
   fn assert_send_sync<T: Send + Sync>() {}
 
@@ -388,6 +393,77 @@ Verify: tests + clippy still green. Existing tests use neither type by name.
 
 ---
 
+## Step 13 — `Reducer` from a plain function (D12)
+
+Goal: a closure or `fn` is a reducer, mirroring the `System` blanket impl.
+
+Changes:
+
+- `src/reducer.rs`: add `impl<C, F> Reducer<C> for F where C: Component, F: Fn(Option<&C>, Vec<ComponentChange<C>>) -> Option<C> + Send + Sync + 'static`.
+- `tests/it-conway-game-of-life.rs`: replace the `LastWriteWins` unit struct with a free `last_write_wins` function.
+
+Verify: tests + clippy still green.
+
+---
+
+## Step 14 — Document the public API (D13)
+
+Goal: every public item carries a doc comment.
+
+Changes:
+
+- `//!` headers on every module; `///` on every public type and method, plus short notes on the internal `erased.rs` pieces.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` joins the verification gate from here on.
+
+Verify: tests + clippy + doc green.
+
+---
+
+## Step 15 — Idiomatic naming pass (D14)
+
+Goal: align names with the Rust API guidelines.
+
+Changes:
+
+- `src/schedule.rs`: `tick` → `step`; `system` / `reducer` → `with_system` / `with_reducer`.
+- `src/world.rs`: keyed accessors → `get` / `insert` / `remove` / `contains`; entity-liveness → `exists`; `insert` and `insert_resource` return the displaced `Option<_>`.
+- `src/component.rs`: `Components` → `ComponentBundle`; drop `'static` from `Component`; move the `Component` bound off the `ComponentChange` enum.
+- `src/resource.rs`: drop `'static` from `Resource`.
+- `src/erased.rs`: `ChangeErased` → `ErasedChange`.
+- `src/system.rs`: blanket-impl parameter `w` → `world`.
+- Update every call site (`schedule.rs`, `query.rs`, the tests).
+
+Verify: tests + clippy + doc green.
+
+---
+
+## Step 16 — Descriptive identifiers (D15)
+
+Goal: no abbreviated value bindings.
+
+Changes:
+
+- Expand every short binding and parameter across `src/` and `tests/` (`tid` → `type_id`, `e` → `entity`, `c` → `component` / `column`, …). Generic type parameters and lifetimes stay single-letter.
+- `src/erased.rs`: `Erased` becomes a named-field struct (`reducer`, `_marker`), so the reducer is `self.reducer`, not `self.0`.
+- `src/resource.rs`: rename the `Resources` field `map` → `by_type`.
+
+Verify: tests + clippy + doc green.
+
+---
+
+## Step 17 — Rename the crate to `esc` (D16)
+
+Goal: the package name matches the "ESC" the docs already use.
+
+Changes:
+
+- `Cargo.toml`: `name = "esc-framework"` → `name = "esc"`.
+- Replace `esc_framework` with `esc` in the three integration tests, the `lib.rs` prelude doc, `CLAUDE.md`, and these refactor docs.
+
+Verify: tests + clippy + doc green.
+
+---
+
 ## Out-of-this-plan items
 
 - D4 — switching `System::run` to `&mut Vec<Proposal>`: deferred. Re-evaluate when there is a measured tick-rate problem.
@@ -396,6 +472,6 @@ Verify: tests + clippy still green. Existing tests use neither type by name.
 
 ## Sequencing rationale
 
-Steps 1–3 build the clean baseline: lints green, modules private, type-erasure pulled out. Steps 4–7 are independent small wins applied to that baseline (each tightens one surface). Steps 8–10 are the API-shape changes that depend on the baseline being in place. Step 11 generalizes the shape concept that landed in step 9 into a full resource system. Step 12 is a final tightening pass on the public surface once all types are stable.
+Steps 1–3 build the clean baseline: lints green, modules private, type-erasure pulled out. Steps 4–7 are independent small wins applied to that baseline (each tightens one surface). Steps 8–10 are the API-shape changes that depend on the baseline being in place. Step 11 generalizes the shape concept that landed in step 9 into a full resource system. Step 12 is a final tightening pass on the public surface once all types are stable. Steps 13–17 are post-plan polish on the stabilized structure — closure reducers, documentation, the idiomatic-naming pass, descriptive identifiers, and the crate rename.
 
 Each step ends green. One commit per step.
