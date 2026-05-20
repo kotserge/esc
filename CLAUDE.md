@@ -34,7 +34,7 @@ Modules under `src/` are private; the public surface is the `pub use`s and the `
 - `schedule.rs` — orchestrates the step.
 - `resource.rs` — `Resource` trait (blanket impl for `Any + Send + Sync + 'static`) and `Resources` storage struct. Resources are world-level singletons keyed by `TypeId`.
 - `erased.rs` — private module owning the type-erasure machinery: `AnyComponent`, `AnyResource`, `Erased<C, R>`, `ErasedReducer`, `ChangeErased`.
-- `bundle.rs` — `ComponentBundle::new().with(c1).with(c2)` is how components are gathered for both `World::spawn(bundle)` and `Proposal::spawn(bundle)`.
+- `bundle.rs` — `Components::new().with(c1).with(c2)` is how components are gathered for both `World::spawn(bundle)` and `Proposal::spawn(bundle)`.
 - `entity.rs`, `component.rs` — `EntityId` (opaque token, inner `u64` is `pub(crate)`) and a blanket `Component` impl for any `Any + Send + Sync + 'static`.
 
 ### Usage pattern

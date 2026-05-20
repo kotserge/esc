@@ -51,9 +51,9 @@ fn position_reducer(
 }
 
 #[test]
-fn two_systems_move_position_on_independent_axes() {
+fn three_systems_accumulate_position_deltas() {
     let mut world = World::new();
-    let id = world.spawn(ComponentBundle::new().with(Position::default()));
+    let id = world.spawn(Components::new().with(Position::default()));
 
     let schedule = Schedule::new()
         .system(move_east)

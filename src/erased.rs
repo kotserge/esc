@@ -1,5 +1,5 @@
-use crate::component::Component;
-use crate::reducer::{ComponentChange, Reducer};
+use crate::component::{Component, ComponentChange};
+use crate::reducer::Reducer;
 use std::any::Any;
 use std::marker::PhantomData;
 

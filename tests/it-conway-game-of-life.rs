@@ -51,7 +51,7 @@ fn blinker_oscillates_with_period_two() {
 
     for y in 0..5 {
         for x in 0..5 {
-            let id = world.spawn(ComponentBundle::new().with(Position { x, y }));
+            let id = world.spawn(Components::new().with(Position { x, y }));
             if x == 2 && (1..=3).contains(&y) {
                 world.insert(id, Alive);
             }

@@ -215,7 +215,7 @@ Verify: tests + clippy still green.
 
 ---
 
-## Step 8 — Unify `EntityBuilder` and `SpawnBuilder` into `ComponentBundle` (§1)
+## Step 8 — Unify `EntityBuilder` and `SpawnBuilder` into `Components` (§1)
 
 Goal: one builder pattern for "a bag of components destined for some entity."
 
@@ -228,11 +228,11 @@ Changes:
   use crate::erased::AnyComponent;
 
   #[derive(Default)]
-  pub struct ComponentBundle {
+  pub struct Components {
       pub(crate) parts: Vec<(TypeId, AnyComponent)>,
   }
 
-  impl ComponentBundle {
+  impl Components {
       pub fn new() -> Self { Self::default() }
 
       #[must_use]
@@ -242,17 +242,17 @@ Changes:
       }
   }
   ```
-- `src/lib.rs`: `mod bundle;` (private), `pub use crate::bundle::ComponentBundle;`, add to prelude.
+- `src/lib.rs`: `mod bundle;` (private), `pub use crate::bundle::Components;`, add to prelude.
 - `src/system.rs`:
-  - `Proposal::Spawn { components: Vec<…> }` → `Proposal::Spawn { bundle: ComponentBundle }` (field stays `pub(crate)` from step 6).
+  - `Proposal::Spawn { components: Vec<…> }` → `Proposal::Spawn { bundle: Components }` (field stays `pub(crate)` from step 6).
   - Delete `SpawnBuilder`.
-  - `Proposal::spawn()` returns `ComponentBundle` (so the existing `Proposal::spawn().with(...).with(...).build()` call shape needs a `ComponentBundle::build(self) -> Proposal { Proposal::Spawn { bundle: self } }` method). Add that method to `ComponentBundle`.
+  - `Proposal::spawn()` returns `Components` (so the existing `Proposal::spawn().with(...).with(...).build()` call shape needs a `Components::build(self) -> Proposal { Proposal::Spawn { bundle: self } }` method). Add that method to `Components`.
   - Remove the `SpawnBuilder` re-export added in step 2.
 - `src/world.rs`:
   - Delete `EntityBuilder`.
   - `World::spawn` signature changes:
     ```rust
-    pub fn spawn(&mut self, bundle: ComponentBundle) -> EntityId {
+    pub fn spawn(&mut self, bundle: Components) -> EntityId {
         let id = self.allocate_id();
         for (tid, v) in bundle.parts {
             self.raw_insert(tid, id, v);
@@ -264,12 +264,12 @@ Changes:
 - Test updates:
   - `tests/it-conway-game-of-life.rs`:
     ```rust
-    let id = world.spawn(ComponentBundle::new().with(Pos { x, y }));
+    let id = world.spawn(Components::new().with(Pos { x, y }));
     if x == 2 && (1..=3).contains(&y) {
         world.insert(id, Alive);
     }
     ```
-  - `tests/it-despawn-clears-entity-id.rs`: `world.spawn().id()` → `world.spawn(ComponentBundle::new())`.
+  - `tests/it-despawn-clears-entity-id.rs`: `world.spawn().id()` → `world.spawn(Components::new())`.
 
 Verify: tests + clippy still green.
 

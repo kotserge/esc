@@ -4,9 +4,9 @@ The project has grown from a proof of concept and needs some cleanup. The items 
 
 ## 1. Unify `EntityBuilder` and `SpawnBuilder` (the standing TODOs)
 
-`EntityBuilder` (`src/world.rs:104`) and `SpawnBuilder` (`src/system.rs:62`) both accumulate the same payload: `Vec<(TypeId, Box<dyn Any + Send + Sync>)>`. The TODO comments on both already flag this. Extract a single `ComponentBundle` type and reuse it in:
+`EntityBuilder` (`src/world.rs:104`) and `SpawnBuilder` (`src/system.rs:62`) both accumulate the same payload: `Vec<(TypeId, Box<dyn Any + Send + Sync>)>`. The TODO comments on both already flag this. Extract a single `Components` type and reuse it in:
 
-- `Proposal::Spawn { bundle: ComponentBundle }`
+- `Proposal::Spawn { bundle: Components }`
 - `World::spawn` returning an `EntityBuilder` that wraps the same bundle (or fills the world directly through the bundle)
 - the spawn-apply loop at `src/schedule.rs:107-112`
 

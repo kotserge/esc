@@ -1,10 +1,10 @@
 use crate::{
-    bundle::ComponentBundle,
-    component::Component,
+    component::{Component, Components},
     entity::EntityId,
     erased::{ChangeErased, Erased, ErasedReducer},
+    proposal::{Proposal, ProposalKind},
     reducer::Reducer,
-    system::{Proposal, ProposalKind, System},
+    system::System,
     world::World,
 };
 use std::{
@@ -37,13 +37,10 @@ impl Schedule {
     }
 
     pub fn step(&self, world: &mut World) {
-        // Scheduling is sequential today; the Send + Sync bounds on System / Component / Reducer
-        // are kept so introducing parallel execution later is a non-breaking change.
         let batches: Vec<Vec<Proposal>> = self.systems.iter().map(|s| s.run(world)).collect();
 
-        // Bucket
         let mut by_component: HashMap<(TypeId, EntityId), Vec<ChangeErased>> = HashMap::new();
-        let mut spawns: Vec<ComponentBundle> = Vec::new();
+        let mut spawns: Vec<Components> = Vec::new();
         let mut despawns: HashSet<EntityId> = HashSet::new();
 
         for batch in batches {
@@ -65,7 +62,7 @@ impl Schedule {
                             .or_default()
                             .push(ChangeErased::Remove);
                     }
-                    ProposalKind::Spawn { bundle } => spawns.push(bundle),
+                    ProposalKind::Spawn { components } => spawns.push(components),
                     ProposalKind::Despawn { entity } => {
                         despawns.insert(entity);
                     }
@@ -98,8 +95,8 @@ impl Schedule {
                 }
             }
         }
-        for bundle in spawns {
-            world.spawn(bundle);
+        for components in spawns {
+            world.spawn(components);
         }
     }
 }

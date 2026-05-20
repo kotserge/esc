@@ -15,7 +15,7 @@ fn translate(world: &World) -> Vec<Proposal> {
         .collect()
 }
 
-fn reducer(
+fn position_reducer(
     current: Option<&Position>,
     changes: Vec<ComponentChange<Position>>,
 ) -> Option<Position> {
@@ -33,11 +33,11 @@ fn reducer(
 }
 
 #[test]
-fn two_systems_move_position_on_independent_axes() {
+fn single_system_translation_accumulates() {
     let mut world = World::new();
-    let id = world.spawn(ComponentBundle::new().with(Position::default()));
+    let id = world.spawn(Components::new().with(Position::default()));
 
-    let schedule = Schedule::new().system(translate).reducer(reducer);
+    let schedule = Schedule::new().system(translate).reducer(position_reducer);
 
     assert_eq!(
         world.get::<Position>(id),

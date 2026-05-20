@@ -34,9 +34,9 @@ The items below are mechanical or near-mechanical and unblock later work. They w
 
 | # in description.md | Item | Why in scope |
 |---|---|---|
-| §1 | Unify `EntityBuilder` and `SpawnBuilder` into a single `ComponentBundle` | Touches every "construct an entity" path; doing it later means redoing every site twice. |
+| §1 | Unify `EntityBuilder` and `SpawnBuilder` into a single `Components` | Touches every "construct an entity" path; doing it later means redoing every site twice. |
 | §2 | Drop `Component: Clone` bound | One-line type signature change; widens the set of usable user types. |
-| §5 | Pick one `Proposal`-construction surface | Required before we can change `Proposal::Spawn`'s field to a `ComponentBundle` without breaking callers. |
+| §5 | Pick one `Proposal`-construction surface | Required before we can change `Proposal::Spawn`'s field to a `Components` without breaking callers. |
 | §6 | Hide `World::bounds` behind a method | Pairs naturally with §4 since `Bounds` is changing shape anyway. |
 | §8 | `map_or` → `is_some_and` / `is_none_or` | Required for `cargo clippy -D warnings` baseline. |
 | §9 | Schedule cleanups (merge `impl` blocks, derive `Default`, inline `reducer_for`, decide on `System::name`) | Cosmetic but unblocks the clippy gate and removes dead code. |
@@ -193,7 +193,7 @@ Assuming the recommendations above stand, `plan.md` will lay out, in order:
 5. Honest `Send + Sync` (D1).
 6. Close `Proposal` variants (§5 / D3).
 7. Close `EntityId` and `EntityView` (D9).
-8. Unify builders into `ComponentBundle` (§1).
+8. Unify builders into `Components` (§1).
 9. `Shape` trait + hide `World::bounds` (§4 / D2 + §6).
 10. `Query` ergonomics (§10 / D5).
 11. Generalize `Shape` to typed resources (D10): replace single-slot `Shape` with multi-slot `Resource` system, extract `resource.rs` module, add `AnyResource` alias to `erased.rs`.

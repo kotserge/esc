@@ -1,6 +1,5 @@
 use crate::{
-    bundle::ComponentBundle,
-    component::Component,
+    component::{Component, Components},
     entity::EntityId,
     erased::AnyComponent,
     query::Query,
@@ -30,9 +29,9 @@ impl World {
         self.resources.get::<R>()
     }
 
-    pub fn spawn(&mut self, bundle: ComponentBundle) -> EntityId {
+    pub fn spawn(&mut self, components: Components) -> EntityId {
         let id = self.allocate_id();
-        for (tid, v) in bundle.parts {
+        for (tid, v) in components.parts {
             self.raw_insert(tid, id, v);
         }
         id
