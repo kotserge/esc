@@ -1,58 +1,32 @@
 use esc_framework::prelude::*;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Pos {
+// Components
+
+struct Position {
     x: i32,
     y: i32,
 }
 
-#[derive(Clone, Copy)]
 struct Alive;
+
+// Resources
 
 struct GridBounds2D {
     size: (i32, i32),
 }
 
-/// Game of Life rule on a periodic grid.
-fn life(world: &World) -> Vec<Proposal> {
-    // Build a (x, y) -> entity lookup once per tick so neighbor queries are O(1).
-    let by_pos: HashMap<(i32, i32), EntityId> = world
-        .query()
-        .with::<Pos>()
-        .into_iter()
-        .map(|c| {
-            let p = c.get::<Pos>().unwrap();
-            ((p.x, p.y), c.id())
-        })
-        .collect();
+// Systems
 
-    let (w, h) = world
-        .resource::<GridBounds2D>()
-        .expect("grid bounds required")
-        .size;
+fn life(world: &World) -> Vec<Proposal> {
+    let by_pos = get_entities_by_pos(world);
 
     world
         .query()
-        .with::<Pos>()
+        .with::<Position>()
         .into_iter()
         .map(|cell| {
-            let p = cell.get::<Pos>().unwrap();
-            let mut live = 0;
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nx = ((p.x + dx) % w + w) % w; // periodic wrap
-                    let ny = ((p.y + dy) % h + h) % h;
-                    if let Some(&n) = by_pos.get(&(nx, ny))
-                        && world.has::<Alive>(n)
-                    {
-                        live += 1;
-                    }
-                }
-            }
+            let live = count_living_neighbors(world, &by_pos, cell.get::<Position>().unwrap());
             match (cell.has::<Alive>(), live) {
                 (true, 2) | (true, 3) | (false, 3) => Proposal::set(cell.id(), Alive),
                 _ => Proposal::remove::<Alive>(cell.id()),
@@ -61,18 +35,7 @@ fn life(world: &World) -> Vec<Proposal> {
         .collect()
 }
 
-fn alive_cells(world: &World) -> HashSet<(i32, i32)> {
-    world
-        .query()
-        .with::<Pos>()
-        .with::<Alive>()
-        .into_iter()
-        .map(|c| {
-            let p = c.get::<Pos>().unwrap();
-            (p.x, p.y)
-        })
-        .collect()
-}
+// Reducers
 
 fn last_write_wins<C: Component>(_: Option<&C>, mut cs: Vec<ComponentChange<C>>) -> Option<C> {
     match cs.pop()? {
@@ -86,17 +49,9 @@ fn blinker_oscillates_with_period_two() {
     let mut world = World::new();
     world.insert_resource(GridBounds2D { size: (5, 5) });
 
-    // Spawn an entity at every grid coordinate.
-    // Mark a vertical 3-cell line as alive — this is the blinker.
-    //
-    //   . . . . .
-    //   . . # . .
-    //   . . # . .
-    //   . . # . .
-    //   . . . . .
     for y in 0..5 {
         for x in 0..5 {
-            let id = world.spawn(ComponentBundle::new().with(Pos { x, y }));
+            let id = world.spawn(ComponentBundle::new().with(Position { x, y }));
             if x == 2 && (1..=3).contains(&y) {
                 world.insert(id, Alive);
             }
@@ -121,4 +76,60 @@ fn blinker_oscillates_with_period_two() {
         vertical,
         "after 2 ticks (returned to start)"
     );
+}
+
+// Util
+
+fn count_living_neighbors(
+    world: &World,
+    by_pos: &HashMap<(i32, i32), EntityId>,
+    p: &Position,
+) -> i32 {
+    let (w, h) = world
+        .resource::<GridBounds2D>()
+        .expect("grid bounds required")
+        .size;
+
+    let mut live = 0;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let nx = ((p.x + dx) % w + w) % w;
+            let ny = ((p.y + dy) % h + h) % h;
+            if let Some(&n) = by_pos.get(&(nx, ny))
+                && world.has::<Alive>(n)
+            {
+                live += 1;
+            }
+        }
+    }
+    live
+}
+
+fn get_entities_by_pos(world: &World) -> HashMap<(i32, i32), EntityId> {
+    let by_pos: HashMap<(i32, i32), EntityId> = world
+        .query()
+        .with::<Position>()
+        .into_iter()
+        .map(|c| {
+            let p = c.get::<Position>().unwrap();
+            ((p.x, p.y), c.id())
+        })
+        .collect();
+    by_pos
+}
+
+fn alive_cells(world: &World) -> HashSet<(i32, i32)> {
+    world
+        .query()
+        .with::<Position>()
+        .with::<Alive>()
+        .into_iter()
+        .map(|c| {
+            let p = c.get::<Position>().unwrap();
+            (p.x, p.y)
+        })
+        .collect()
 }
