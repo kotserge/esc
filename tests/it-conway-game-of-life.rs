@@ -36,18 +36,6 @@ fn life(world: &World) -> Vec<Proposal> {
         .collect()
 }
 
-// Reducers
-
-fn last_write_wins<C: Component>(
-    _current: Option<&C>,
-    mut changes: Vec<ComponentChange<C>>,
-) -> Option<C> {
-    match changes.pop()? {
-        ComponentChange::Set(value) => Some(value),
-        ComponentChange::Remove => None,
-    }
-}
-
 #[test]
 fn blinker_oscillates_with_period_two() {
     let mut world = World::new();
@@ -63,8 +51,8 @@ fn blinker_oscillates_with_period_two() {
     }
 
     let schedule = Schedule::new()
-        .with_system(life)
-        .with_reducer::<Alive, _>(last_write_wins);
+        .with_default_strategy(DefaultStrategy::LastWriteWins)
+        .with_system(life);
 
     let vertical: HashSet<(i32, i32)> = [(2, 1), (2, 2), (2, 3)].into_iter().collect();
     let horizontal: HashSet<(i32, i32)> = [(1, 2), (2, 2), (3, 2)].into_iter().collect();
