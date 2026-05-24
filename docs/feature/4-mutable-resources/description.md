@@ -1,5 +1,14 @@
 # Feature - Description: Mutable resource access from designated systems
 
+## What resources represent
+
+Resources are unique-per-type, world-level singletons: there's exactly one `Time`, one `AssetServer`, one `FoodGrid`. The `Resource` trait already encodes this — `World::insert_resource` keys by `TypeId`, so a second insert of the same type replaces the first. Two roles fall out of the model:
+
+- **Engine plumbing** — asset collections, renderer handles, the audio server, the clock, RNG seeds. Things the simulation talks to, not things the simulation is made of.
+- **Helper structures** — indices and lookups that wrap the ECS but aren't ECS data: position→entity maps for spatial queries, faction counts, sorted views. They exist so consumer systems don't rebuild the same index from scratch every tick.
+
+The second role is what this feature is for. Helper structures naturally update as entities move, spawn, and despawn — so they need a designated system that mutates them. Without `&mut R`, the consumer's two options are both bad: take the data out of the ECS entirely (the evolution simulation's path — food stopped being entities and became a `Mutex<HashMap<...>>` resource), or rebuild the helper from scratch every tick. The rest of this document is about closing that gap.
+
 ## Problem
 
 Systems take `&World` and return `Vec<Proposal>`. The read-only signature is a load-bearing invariant: the schedule runs systems against an immutable snapshot, collects their proposals, and applies all mutation in a single reduce-then-apply pass. It's why parallelism is even on the table (`docs/feature/3-parallel-systems`) — two read-only systems sharing `&World` can't collide.
@@ -74,7 +83,7 @@ These need to be resolved before any code moves.
 2. **Multiple mutable resources per system.** Does `food_growth` ever need `&mut FoodGrid` *and* `&mut SomeOther`? The evolution sim doesn't, but other consumers might. Decides whether the API supports a tuple or a single resource type.
 3. **Read-only resource access from mutable systems.** Within a mutable system, do other resources still go through `world.resource::<R>()`, or does the mutable signature subsume both?
 4. **Conflict detection.** Two systems both registered with `&mut FoodGrid` — detect at registration time (compile / build-time error) or at fire-time (runtime panic / serialize)? Bevy detects at runtime when the schedule is finalized.
-5. **Order of execution.** A mutable system mutates state that read-only systems in the same tick can see. Does it run in the same phase / batch as read-only systems, or in its own bucket (e.g., always last within the tick)? Affects what "snapshot" the read-only systems are reading.
+5. **Order of execution.** With named phases (`docs/feature/2-named-phases`) now landed, a mutable system lives in a specific phase, and phase order serializes it relative to read-only systems in other phases — phase B reads the post-mutation state from phase A's `&mut R`. The open question narrows to *within a single phase*: can a mutable system coexist with read-only systems of the same resource, and if so, what does each one see? Easiest answer: yes, run the mutable system first within its phase, read-only systems in that phase see post-mutation state. Confirm in research.
 6. **Spawn / despawn from a mutable system.** The mutable system has `&mut FoodGrid` — does it also get `&mut World`-like spawn/despawn capability, or are those still proposal-only? If only proposal-only, the asymmetry is fine; if mutable systems also need spawn power, the design grows.
 7. **Interaction with the proposal pipeline.** A mutable system emits both `&mut FoodGrid` writes (applied directly during `system.run`) and `Vec<Proposal>` (applied at reduce phase). The proposals see the post-mutation grid, which is the natural order — confirm this is the intended semantics.
 8. **Test coverage.** Minimum cases: (a) mutable system actually mutates and reads back; (b) read-only system in the same tick sees the mutated state at the right point; (c) two mutable systems on the same resource — runtime error vs. serialized execution; (d) backward compatibility — existing schedules with only read-only systems unchanged.
@@ -86,4 +95,4 @@ These need to be resolved before any code moves.
 - **Resource proposals / multi-system write coordination via reducers.** If two systems both want to write the same resource and have their writes reduced, that's a separate generalization of the proposal model. Out of scope here; this feature gives *one* system exclusive mutable access to a resource per tick.
 - **Built-in spatial index primitives.** Still domain-specific; consumers build their own using this feature's `&mut R` capability.
 - **Parallel system execution.** Separate feature (`docs/feature/3-parallel-systems`). This feature is the prerequisite that makes parallel scheduling provably safe; the actual parallelism lands separately.
-- **Lifecycle / change events.** Separate feature (`docs/feature/2-lifecycle-events`). Composes cleanly but lands independently.
+- **Lifecycle / change events.** Separate feature (`docs/feature/5-lifecycle-events`). Composes cleanly but lands independently.
