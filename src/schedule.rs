@@ -3,7 +3,7 @@
 use crate::{
     component::{Component, ComponentBundle},
     entity::EntityId,
-    erased::{Erased, ErasedChange, ErasedReducer},
+    erased::{AnyComponent, Erased, ErasedChange, ErasedReducer},
     proposal::{Proposal, ProposalKind},
     reducer::Reducer,
     system::System,
@@ -14,11 +14,36 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+/// A built-in fallback strategy for proposals targeting a component type with no
+/// per-type [`Reducer`] registered. See [`Schedule::with_default_strategy`].
+#[derive(Debug, Clone, Copy)]
+pub enum DefaultStrategy {
+    /// Keep the value from the last `Set` change in system order; a final
+    /// `Remove` leaves the component absent.
+    LastWriteWins,
+}
+
+impl DefaultStrategy {
+    fn reduce(
+        self,
+        _current: Option<&AnyComponent>,
+        mut changes: Vec<ErasedChange>,
+    ) -> Option<AnyComponent> {
+        match self {
+            DefaultStrategy::LastWriteWins => match changes.pop()? {
+                ErasedChange::Set(value) => Some(value),
+                ErasedChange::Remove => None,
+            },
+        }
+    }
+}
+
 /// A fixed set of systems and per-component reducers, run together by [`step`](Schedule::step).
 #[derive(Default)]
 pub struct Schedule {
     systems: Vec<Box<dyn System>>,
     reducers: HashMap<TypeId, Box<dyn ErasedReducer>>,
+    default_strategy: Option<DefaultStrategy>,
 }
 
 impl Schedule {
@@ -42,6 +67,15 @@ impl Schedule {
         self
     }
 
+    /// Registers the [`DefaultStrategy`] used when a proposal targets a component
+    /// type with no per-type [`Reducer`] registered. Per-type registrations always
+    /// take precedence.
+    #[must_use]
+    pub fn with_default_strategy(mut self, strategy: DefaultStrategy) -> Self {
+        self.default_strategy = Some(strategy);
+        self
+    }
+
     /// Runs one step over `world`.
     ///
     /// Collects proposals from every system, drops those targeting despawned or missing
@@ -50,7 +84,7 @@ impl Schedule {
     ///
     /// # Panics
     /// Panics if a `Set` or `Remove` proposal targets a component type with no
-    /// registered reducer.
+    /// registered reducer and the schedule has no default strategy set.
     pub fn step(&self, world: &mut World) {
         let batches: Vec<Vec<Proposal>> = self
             .systems
@@ -97,11 +131,18 @@ impl Schedule {
         let resolved: Vec<_> = by_component
             .into_iter()
             .map(|((type_id, entity), changes)| {
-                let reducer = self.reducers.get(&type_id).unwrap_or_else(|| {
-                    panic!("schedule has no reducer registered for {:?}", type_id)
-                });
                 let current = world.raw_get_component(&type_id, entity);
-                (type_id, entity, reducer.reduce(current, changes))
+                let next = match self.reducers.get(&type_id) {
+                    Some(reducer) => reducer.reduce(current, changes),
+                    None => match self.default_strategy {
+                        Some(strategy) => strategy.reduce(current, changes),
+                        None => panic!(
+                            "schedule has no reducer registered for {:?} and no default strategy set",
+                            type_id
+                        ),
+                    },
+                };
+                (type_id, entity, next)
             })
             .collect();
 
