@@ -4,7 +4,7 @@ use crate::component::{Component, ComponentChange};
 
 /// Resolves all proposed changes to a single component on a single entity.
 ///
-/// Register one per component type with [`Schedule::with_reducer`](crate::Schedule::with_reducer).
+/// Register one per component type with [`Phase::with_reducer`](crate::Phase::with_reducer).
 /// Blanket-implemented for any matching closure or `fn`, so a plain function works as a
 /// reducer.
 pub trait Reducer<C: Component>: Send + Sync + 'static {

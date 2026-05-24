@@ -43,9 +43,11 @@ fn default_strategy_resolves_proposals_with_no_per_type_reducer() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new());
 
-    let schedule = Schedule::new()
-        .with_default_strategy(DefaultStrategy::LastWriteWins)
-        .with_system(set_health_to_five);
+    let schedule = Schedule::new().with_phase(
+        Phase::new("tick")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(set_health_to_five),
+    );
 
     schedule.step(&mut world);
 
@@ -57,11 +59,13 @@ fn per_type_reducer_takes_precedence_over_default_strategy() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new().with(Score(0)));
 
-    let schedule = Schedule::new()
-        .with_default_strategy(DefaultStrategy::LastWriteWins)
-        .with_reducer::<Score, _>(sum_score_changes)
-        .with_system(add_three_to_score)
-        .with_system(add_four_to_score);
+    let schedule = Schedule::new().with_phase(
+        Phase::new("tick")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_reducer::<Score, _>(sum_score_changes)
+            .with_system(add_three_to_score)
+            .with_system(add_four_to_score),
+    );
 
     schedule.step(&mut world);
 

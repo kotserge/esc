@@ -37,9 +37,11 @@ fn single_system_translation_accumulates() {
     let mut world = World::new();
     let id = world.spawn(ComponentBundle::new().with(Position::default()));
 
-    let schedule = Schedule::new()
-        .with_system(translate)
-        .with_reducer(position_reducer);
+    let schedule = Schedule::new().with_phase(
+        Phase::new("tick")
+            .with_system(translate)
+            .with_reducer(position_reducer),
+    );
 
     assert_eq!(
         world.get::<Position>(id),

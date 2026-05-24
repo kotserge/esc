@@ -1,49 +1,14 @@
-//! The schedule — runs systems, reduces their proposals, and applies the result.
+//! The schedule — an ordered list of [`Phase`]s, each a full step cycle.
 
-use crate::{
-    component::{Component, ComponentBundle},
-    entity::EntityId,
-    erased::{AnyComponent, Erased, ErasedChange, ErasedReducer},
-    proposal::{Proposal, ProposalKind},
-    reducer::Reducer,
-    system::System,
-    world::World,
-};
-use std::{
-    any::TypeId,
-    collections::{HashMap, HashSet},
-};
+use crate::{phase::Phase, world::World};
+use std::fmt;
 
-/// A built-in fallback strategy for proposals targeting a component type with no
-/// per-type [`Reducer`] registered. See [`Schedule::with_default_strategy`].
-#[derive(Debug, Clone, Copy)]
-pub enum DefaultStrategy {
-    /// Keep the value from the last `Set` change in system order; a final
-    /// `Remove` leaves the component absent.
-    LastWriteWins,
-}
-
-impl DefaultStrategy {
-    fn reduce(
-        self,
-        _current: Option<&AnyComponent>,
-        mut changes: Vec<ErasedChange>,
-    ) -> Option<AnyComponent> {
-        match self {
-            DefaultStrategy::LastWriteWins => match changes.pop()? {
-                ErasedChange::Set(value) => Some(value),
-                ErasedChange::Remove => None,
-            },
-        }
-    }
-}
-
-/// A fixed set of systems and per-component reducers, run together by [`step`](Schedule::step).
+/// An ordered list of [`Phase`]s. Calling [`Schedule::step`] runs each phase's
+/// full proposal/reduce/apply cycle in turn against `world`; phase B sees the
+/// fully-mutated world produced by phase A.
 #[derive(Default)]
 pub struct Schedule {
-    systems: Vec<Box<dyn System>>,
-    reducers: HashMap<TypeId, Box<dyn ErasedReducer>>,
-    default_strategy: Option<DefaultStrategy>,
+    phases: Vec<Phase>,
 }
 
 impl Schedule {
@@ -52,110 +17,34 @@ impl Schedule {
         Self::default()
     }
 
-    /// Registers a system. Systems run order is not guaranteed.
+    /// Appends a phase. Phases run in registration order; the framework will not
+    /// reorder them.
     #[must_use]
-    pub fn with_system<S: System + 'static>(mut self, system: S) -> Self {
-        self.systems.push(Box::new(system));
+    pub fn with_phase(mut self, phase: Phase) -> Self {
+        self.phases.push(phase);
         self
     }
 
-    /// Registers the [`Reducer`] for component type `C`, replacing any previous one.
-    #[must_use]
-    pub fn with_reducer<C: Component, R: Reducer<C>>(mut self, reducer: R) -> Self {
-        self.reducers
-            .insert(TypeId::of::<C>(), Box::new(Erased::<C, R>::new(reducer)));
-        self
-    }
-
-    /// Registers the [`DefaultStrategy`] used when a proposal targets a component
-    /// type with no per-type [`Reducer`] registered. Per-type registrations always
-    /// take precedence.
-    #[must_use]
-    pub fn with_default_strategy(mut self, strategy: DefaultStrategy) -> Self {
-        self.default_strategy = Some(strategy);
-        self
-    }
-
-    /// Runs one step over `world`.
+    /// Runs every phase in turn against `world`.
     ///
-    /// Collects proposals from every system, drops those targeting despawned or missing
-    /// entities, reduces the rest per `(component, entity)`, then applies despawns,
-    /// reductions, and spawns — in that order.
+    /// Each phase is a full step cycle: its systems run, their proposals are
+    /// collected, then despawn-before-reduce-before-spawn is applied — before
+    /// the next phase begins.
     ///
     /// # Panics
-    /// Panics if a `Set` or `Remove` proposal targets a component type with no
-    /// registered reducer and the schedule has no default strategy set.
+    /// Panics if any phase's reduce pass cannot resolve a proposal; see
+    /// [`Phase::step`] for the exact condition.
     pub fn step(&self, world: &mut World) {
-        let batches: Vec<Vec<Proposal>> = self
-            .systems
-            .iter()
-            .map(|system| system.run(world))
-            .collect();
-
-        let mut by_component: HashMap<(TypeId, EntityId), Vec<ErasedChange>> = HashMap::new();
-        let mut spawns: Vec<ComponentBundle> = Vec::new();
-        let mut despawns: HashSet<EntityId> = HashSet::new();
-
-        for batch in batches {
-            for Proposal(kind) in batch {
-                match kind {
-                    ProposalKind::Set {
-                        entity,
-                        type_id,
-                        value,
-                    } => {
-                        by_component
-                            .entry((type_id, entity))
-                            .or_default()
-                            .push(ErasedChange::Set(value));
-                    }
-                    ProposalKind::Remove { entity, type_id } => {
-                        by_component
-                            .entry((type_id, entity))
-                            .or_default()
-                            .push(ErasedChange::Remove);
-                    }
-                    ProposalKind::Spawn { bundle } => spawns.push(bundle),
-                    ProposalKind::Despawn { entity } => {
-                        despawns.insert(entity);
-                    }
-                }
-            }
+        for phase in &self.phases {
+            phase.step(world);
         }
+    }
+}
 
-        by_component.retain(|(_, entity), _| !despawns.contains(entity) && world.exists(*entity));
-        for entity in &despawns {
-            world.despawn(*entity);
-        }
-
-        let resolved: Vec<_> = by_component
-            .into_iter()
-            .map(|((type_id, entity), changes)| {
-                let current = world.raw_get_component(&type_id, entity);
-                let next = match self.reducers.get(&type_id) {
-                    Some(reducer) => reducer.reduce(current, changes),
-                    None => match self.default_strategy {
-                        Some(strategy) => strategy.reduce(current, changes),
-                        None => panic!(
-                            "schedule has no reducer registered for {:?} and no default strategy set",
-                            type_id
-                        ),
-                    },
-                };
-                (type_id, entity, next)
-            })
-            .collect();
-
-        for (type_id, entity, next) in resolved {
-            match next {
-                Some(value) => world.raw_insert_component(type_id, entity, value),
-                None => {
-                    world.raw_remove_component(type_id, entity);
-                }
-            }
-        }
-        for bundle in spawns {
-            world.spawn(bundle);
-        }
+impl fmt::Debug for Schedule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Schedule")
+            .field("phases", &self.phases)
+            .finish()
     }
 }

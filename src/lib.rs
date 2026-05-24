@@ -11,6 +11,7 @@
 mod component;
 mod entity;
 mod erased;
+mod phase;
 mod proposal;
 mod query;
 mod reducer;
@@ -21,11 +22,12 @@ mod world;
 
 pub use crate::component::{Component, ComponentBundle, ComponentChange};
 pub use crate::entity::EntityId;
+pub use crate::phase::{DefaultStrategy, Phase};
 pub use crate::proposal::Proposal;
 pub use crate::query::Query;
 pub use crate::reducer::Reducer;
 pub use crate::resource::Resource;
-pub use crate::schedule::{DefaultStrategy, Schedule};
+pub use crate::schedule::Schedule;
 pub use crate::system::System;
 pub use crate::world::World;
 
@@ -33,11 +35,12 @@ pub use crate::world::World;
 pub mod prelude {
     pub use crate::component::{Component, ComponentBundle, ComponentChange};
     pub use crate::entity::EntityId;
+    pub use crate::phase::{DefaultStrategy, Phase};
     pub use crate::proposal::Proposal;
     pub use crate::query::Query;
     pub use crate::reducer::Reducer;
     pub use crate::resource::Resource;
-    pub use crate::schedule::{DefaultStrategy, Schedule};
+    pub use crate::schedule::Schedule;
     pub use crate::system::System;
     pub use crate::world::World;
 }

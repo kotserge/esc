@@ -50,9 +50,11 @@ fn blinker_oscillates_with_period_two() {
         }
     }
 
-    let schedule = Schedule::new()
-        .with_default_strategy(DefaultStrategy::LastWriteWins)
-        .with_system(life);
+    let schedule = Schedule::new().with_phase(
+        Phase::new("tick")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(life),
+    );
 
     let vertical: HashSet<(i32, i32)> = [(2, 1), (2, 2), (2, 3)].into_iter().collect();
     let horizontal: HashSet<(i32, i32)> = [(1, 2), (2, 2), (3, 2)].into_iter().collect();
