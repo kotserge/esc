@@ -47,11 +47,39 @@ The serial loop becomes a fan-out → join. With Constraint 1 relaxed, rayon is 
 - **Option C — Custom thread pool.** Pre-spawn N worker threads; dispatch system work via channels. Same perf shape as B but in-tree. Hundreds of lines of careful code (panic-aware shutdown, channel lifecycle). Hard to justify without a workload that pushes both A and B.
 - **Option D — Hand-rolled `std::thread::spawn` + join.** Identical perf to A but without scope-based borrow safety — closures must capture `Arc<World>` instead of `&World`. Worse ergonomics, same overhead.
 
-Trade-off at the framework's scale: with ~10 systems per phase and "heavy" systems in the ≥100µs range, A's per-tick overhead is ~50µs total — under 1% of a 60Hz tick. B's win over A is on the order of tens of microseconds per tick, paid for with rayon's transitive tree (~6–8 crates joining a project that currently has zero). Work-stealing is a real advantage when systems are uneven, but for the projected phase sizes (≤~10 systems) it is unlikely to dominate.
+Trade-off at the framework's scale (original framing): with ~10 systems per phase and "heavy" systems in the ≥100µs range, A's per-tick overhead is ~50µs total — under 1% of a 60Hz tick. B's win over A is on the order of tens of microseconds per tick, paid for with rayon's transitive tree (~6–8 crates joining a project that currently has zero).
 
-Given Constraint 1 still prefers `std` when it's adequate, and the swap from A → B is an additive refactor later (the `Phase::parallel()` setter does not need to expose the executor identity), A remains the right starting point. The framework can move to B if a real workload shows per-tick spawn cost as a top contributor.
+**Reweighing after D3 (Path X) and D7 (parallel_reduce):**
 
-**Recommendation: A — `std::thread::scope`.** B is a documented upgrade path; C/D are not pursued. Note: OK, just short note on the possible rayon upgrade path.
+The number of `thread::scope` invocations per tick has grown. Worst-case for a schedule of 3 phases each with both `.parallel()` and `.parallel_reduce()` set: 6 scopes per tick. At ~5µs spawn × ~4 threads × 6 scopes = ~120µs of spawn overhead per tick (~0.7% of a 60Hz frame; ~12% of a 1000Hz tick). Rayon's pool reuses workers across all scopes — that overhead drops to ~0.
+
+The *shape* of work has also shifted: D7's reduce loop is many small tasks with potentially uneven cost (cheap LWW groups mixed with heavy custom reducers). That is exactly where work-stealing wins over naive chunking — naive `iter().zip(chunks)` leaves tail-latency on the table when groups are uneven; rayon's `par_iter` rebalances automatically. System fan-out under D3 / Path X is the opposite — N tasks where N is small and one-task-per-system is the natural chunking — so the work-stealing argument is concentrated on the reduce loop, not on systems.
+
+D2's DIY user-side parallelism also gets a transparent assist if the framework already pulls rayon: users can `views.par_iter()` without bringing their own dep.
+
+So the case for rayon has genuinely strengthened. But the no-deps identity (Constraint 1) is not just an aesthetic preference — it is a value the project has maintained deliberately through four features, and rayon's tree (~6–8 crates including `crossbeam-deque`, `crossbeam-utils`, `crossbeam-epoch`, plus their transitive deps) is the largest single commitment the project would make.
+
+**Recommendation: A — `std::thread::scope`, with rayon as an explicit upgrade trigger.**
+
+Reasoning: the worst-case ~120µs/tick is the *upper* bound for a fully-opted-in schedule; realistic uses will mix parallel and serial phases. The reduce-loop tail-latency argument is real but conditional on heavy uneven reducers — which is a workload pattern, not a default. Users with such a workload have two outs: (1) write their reducers to be cheap-and-uniform if they care about parallel_reduce perf, or (2) opt out of `.parallel_reduce()` and process heavy reduction in their own user-side scope (rayon or otherwise).
+
+The swap A → B remains additive: `Phase::parallel()` and `Phase::parallel_reduce()` don't expose the executor identity, so a future feature can rip out the `thread::scope` calls and substitute `par_iter` without touching the public surface or any consumer.
+
+**Explicit upgrade trigger** (so this doesn't drift): if profiling on a real workload shows >5% wall-clock time in `std::thread::spawn`-attributed syscalls *or* if a parallel_reduce workload shows tail-latency >2x the mean group time, that is the cue to file the rayon swap as a follow-on feature. Until then, std::thread::scope is the chosen executor.
+
+**Estimated migration cost (so future-us doesn't re-derive it):**
+
+- `Cargo.toml`: +1 line (`rayon = "1"`).
+- Executor module: net *shorter* — `par_iter` collapses the `scope` / `spawn` / `handle.join()` dance. ~30 lines deleted, ~10 added, all within the pub(crate) executor.
+- Per-task `catch_unwind(AssertUnwindSafe(...))` wrapper: unchanged (it lives around the user's closure, executor-agnostic).
+- Disjoint mutable slot borrow: same shape (`iter_mut().zip` → `par_iter_mut().zip`); rayon enforces the same `Send`/`Sync` disjointness.
+- Public API: unchanged. `Phase::parallel()` and `Phase::parallel_reduce()` do not expose the executor identity.
+- Tests: unchanged. They assert end-state, not executor identity.
+- Behavioral nuances: rayon's first-panic aborts par_iter eagerly; with std we let all spawns run and re-raise the first error after join. We already catch per-task, so the D11 #6 panic-safety test passes either way. Pool sizing differs — rayon defaults to `num_cpus()` globally and reuses workers across all scopes; std::thread::scope spawns N per call. Both correct; rayon is the cheaper of the two under repeated invocation.
+
+Effort: one commit, roughly an hour including a dep-tree audit and re-running the full test suite. The post-flip code is shorter and clearer than the pre-flip code.
+
+This bounded migration cost is the strongest argument for starting with std::thread::scope: the cost of being wrong is small and recoverable. C/D are not pursued.
 
 ### D2 — Granularity
 
