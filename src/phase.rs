@@ -194,6 +194,12 @@ impl Phase {
     /// despawns, reductions, and spawns — in that order. Returns immediately if
     /// the phase has no entries.
     ///
+    /// When [`parallel`](Self::parallel) is set, all systems — mut and read alike — run
+    /// concurrently via `std::thread::scope`; the framework gives no order guarantee
+    /// between them. When [`parallel_reduce`](Self::parallel_reduce) is set, each
+    /// reduction group runs on its own task. Both default off; either may be set
+    /// independently of the other.
+    ///
     /// # Panics
     /// - Panics if a `Set` or `Remove` proposal targets a component type with no
     ///   registered reducer on this phase and the phase has no default strategy set.
@@ -208,6 +214,14 @@ impl Phase {
     /// lock is released. (The pre-existing missing-reducer panic during the
     /// reduce/apply pass may still leave component state half-applied; see
     /// `docs/feature/4-mutable-resources/research.md` D16.)
+    ///
+    /// Under [`parallel`](Self::parallel), per-system mut resources are taken out of
+    /// the world before the fan-out and put back after join — including on panic. If
+    /// any parallel task panics, every other task is allowed to complete, every
+    /// put-back runs, and only then is the first panic re-raised; subsequent panics
+    /// are dropped. Under [`parallel_reduce`](Self::parallel_reduce) the same
+    /// first-panic-wins semantics apply to the reduce fan-out; no extra cleanup is
+    /// needed because groups don't hold resources.
     pub fn step(&self, world: &mut World) {
         if self.entries.is_empty() {
             return;
