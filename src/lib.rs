@@ -36,6 +36,7 @@ pub use crate::world::World;
 pub mod prelude {
     pub use crate::component::{Component, ComponentBundle, ComponentChange};
     pub use crate::entity::EntityId;
+    pub use crate::erased::IntoErasedMutSystem;
     pub use crate::phase::{DefaultStrategy, Phase};
     pub use crate::proposal::Proposal;
     pub use crate::query::Query;
