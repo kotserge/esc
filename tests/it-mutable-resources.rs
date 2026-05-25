@@ -1,0 +1,317 @@
+use esc::prelude::*;
+
+#[derive(Debug, PartialEq)]
+struct Counter(i32);
+
+#[derive(Debug, PartialEq)]
+struct Tag(&'static str);
+
+#[derive(Debug, PartialEq)]
+struct R1(i32);
+#[derive(Debug, PartialEq)]
+struct R2(i32);
+#[derive(Debug, PartialEq)]
+struct R3(i32);
+#[derive(Debug, PartialEq)]
+struct R4(i32);
+
+#[derive(Debug, PartialEq)]
+struct Marker;
+
+// 1 — mut system mutates and reads back via world.resource
+
+#[test]
+fn mut_system_mutates_resource() {
+    let mut world = World::new();
+    world.insert_resource(Counter(0));
+
+    let bump = |_w: &World, c: &mut Counter| {
+        c.0 += 5;
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("tick").with_mut_system(bump))
+        .step(&mut world);
+
+    assert_eq!(world.resource::<Counter>(), Some(&Counter(5)));
+}
+
+// 2 — mut system reads OTHER resources via &World
+
+#[test]
+fn mut_system_reads_other_resource_via_world() {
+    let mut world = World::new();
+    world.insert_resource(Counter(0));
+    world.insert_resource(Tag("hello"));
+
+    let copy_tag_len = |w: &World, c: &mut Counter| {
+        c.0 = w.resource::<Tag>().unwrap().0.len() as i32;
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("tick").with_mut_system(copy_tag_len))
+        .step(&mut world);
+
+    assert_eq!(world.resource::<Counter>(), Some(&Counter(5)));
+}
+
+// 3 — cross-phase: phase B sees phase A's mutation
+
+#[test]
+fn phase_b_sees_phase_a_resource_mutation() {
+    let mut world = World::new();
+    world.insert_resource(Counter(1));
+
+    let double = |_w: &World, c: &mut Counter| {
+        c.0 *= 2;
+        Vec::new()
+    };
+    let add_ten = |_w: &World, c: &mut Counter| {
+        c.0 += 10;
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("a").with_mut_system(double))
+        .with_phase(Phase::new("b").with_mut_system(add_ten))
+        .step(&mut world);
+
+    assert_eq!(world.resource::<Counter>(), Some(&Counter(12)));
+}
+
+// 4 — mut system's emitted proposals apply at the phase's apply pass
+
+#[test]
+fn mut_system_proposals_apply_at_phase_end() {
+    let mut world = World::new();
+    world.insert_resource(Counter(0));
+    let entity = world.spawn(ComponentBundle::new());
+
+    let mutate_and_propose = move |_w: &World, c: &mut Counter| {
+        c.0 = 42;
+        vec![Proposal::set(entity, Marker)]
+    };
+
+    Schedule::new()
+        .with_phase(
+            Phase::new("tick")
+                .with_default_strategy(DefaultStrategy::LastWriteWins)
+                .with_mut_system(mutate_and_propose),
+        )
+        .step(&mut world);
+
+    assert_eq!(world.resource::<Counter>(), Some(&Counter(42)));
+    assert!(world.contains::<Marker>(entity));
+}
+
+// 5 — duplicate &mut R on the same phase panics at registration (D4)
+
+#[test]
+#[should_panic(expected = "already has a mutable system declaring &mut")]
+fn duplicate_mut_registration_panics() {
+    let a = |_w: &World, c: &mut Counter| {
+        c.0 += 1;
+        Vec::new()
+    };
+    let b = |_w: &World, c: &mut Counter| {
+        c.0 += 1;
+        Vec::new()
+    };
+
+    let _ = Phase::new("dup").with_mut_system(a).with_mut_system(b);
+}
+
+// 6 — read-only system reading a phase-locked resource panics (D14)
+
+#[test]
+#[should_panic(expected = "mutably borrowed by phase 'tick'")]
+fn read_of_locked_resource_panics() {
+    let mut world = World::new();
+    world.insert_resource(Counter(0));
+
+    let bump = |_w: &World, c: &mut Counter| {
+        c.0 += 1;
+        Vec::new()
+    };
+    let read = |w: &World| {
+        let _ = w.resource::<Counter>().unwrap();
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("tick").with_mut_system(bump).with_system(read))
+        .step(&mut world);
+}
+
+// 7 — two-arity mut system
+
+#[test]
+fn two_arity_mut_system() {
+    let mut world = World::new();
+    world.insert_resource(R1(0));
+    world.insert_resource(R2(0));
+
+    let pair = |_w: &World, a: &mut R1, b: &mut R2| {
+        a.0 = 7;
+        b.0 = 9;
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("tick").with_mut_system(pair))
+        .step(&mut world);
+
+    assert_eq!(world.resource::<R1>(), Some(&R1(7)));
+    assert_eq!(world.resource::<R2>(), Some(&R2(9)));
+}
+
+// 8 — four-arity mut system
+
+#[test]
+fn four_arity_mut_system() {
+    let mut world = World::new();
+    world.insert_resource(R1(0));
+    world.insert_resource(R2(0));
+    world.insert_resource(R3(0));
+    world.insert_resource(R4(0));
+
+    let quad = |_w: &World, a: &mut R1, b: &mut R2, c: &mut R3, d: &mut R4| {
+        a.0 = 1;
+        b.0 = 2;
+        c.0 = 3;
+        d.0 = 4;
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("tick").with_mut_system(quad))
+        .step(&mut world);
+
+    assert_eq!(world.resource::<R1>(), Some(&R1(1)));
+    assert_eq!(world.resource::<R2>(), Some(&R2(2)));
+    assert_eq!(world.resource::<R3>(), Some(&R3(3)));
+    assert_eq!(world.resource::<R4>(), Some(&R4(4)));
+}
+
+// 9 — duplicate detection covers multi-arity overlap
+
+#[test]
+#[should_panic(expected = "already has a mutable system declaring &mut")]
+fn multi_arity_overlap_panics() {
+    let first = |_w: &World, _a: &mut R1, _b: &mut R2| Vec::new();
+    let second = |_w: &World, _b: &mut R2, _c: &mut R3| Vec::new();
+
+    let _ = Phase::new("p")
+        .with_mut_system(first)
+        .with_mut_system(second);
+}
+
+// 10 — World::resource_mut from outside the schedule
+
+#[test]
+fn world_resource_mut_outside_schedule() {
+    let mut world = World::new();
+    world.insert_resource(Counter(10));
+
+    let counter = world.resource_mut::<Counter>().unwrap();
+    counter.0 = 99;
+
+    assert_eq!(world.resource::<Counter>(), Some(&Counter(99)));
+}
+
+// 11 — Phase::step in isolation with a mut system
+
+#[test]
+fn phase_step_in_isolation_with_mut_system() {
+    let mut world = World::new();
+    world.insert_resource(Counter(0));
+
+    let bump = |_w: &World, c: &mut Counter| {
+        c.0 += 3;
+        Vec::new()
+    };
+
+    Phase::new("solo").with_mut_system(bump).step(&mut world);
+
+    assert_eq!(world.resource::<Counter>(), Some(&Counter(3)));
+}
+
+// 12 — missing-resource panic message (D15)
+
+#[test]
+#[should_panic(expected = "but no such resource is inserted on the world")]
+fn missing_resource_panic_message() {
+    let mut world = World::new();
+    // intentionally no Counter inserted
+
+    let bump = |_w: &World, c: &mut Counter| {
+        c.0 += 1;
+        Vec::new()
+    };
+
+    Schedule::new()
+        .with_phase(Phase::new("tick").with_mut_system(bump))
+        .step(&mut world);
+}
+
+// 13 — consistency on mut-system panic: resource restored (D16, Site 1)
+
+#[test]
+fn consistency_on_mut_system_panic() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut world = World::new();
+    world.insert_resource(Counter(7));
+
+    let boom = |_w: &World, _c: &mut Counter| -> Vec<Proposal> {
+        panic!("intentional");
+    };
+
+    let schedule = Schedule::new().with_phase(Phase::new("tick").with_mut_system(boom));
+
+    let result = catch_unwind(AssertUnwindSafe(|| schedule.step(&mut world)));
+    assert!(result.is_err(), "panic should propagate");
+    assert!(
+        world.resource::<Counter>().is_some(),
+        "Counter must be back on the world after the mut-system panic"
+    );
+}
+
+// 14 — consistency on read-system panic: lock released (D16, Site 2)
+
+#[test]
+fn consistency_on_read_system_panic_releases_lock() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut world = World::new();
+    world.insert_resource(R1(0));
+    world.insert_resource(R2(0));
+
+    let touch_r1 = |_w: &World, r: &mut R1| {
+        r.0 = 1;
+        Vec::new()
+    };
+    let panicking_read = |_w: &World| -> Vec<Proposal> { panic!("boom") };
+
+    let first = Schedule::new().with_phase(
+        Phase::new("first")
+            .with_mut_system(touch_r1)
+            .with_system(panicking_read),
+    );
+
+    let result = catch_unwind(AssertUnwindSafe(|| first.step(&mut world)));
+    assert!(result.is_err());
+    assert!(world.resource::<R1>().is_some(), "R1 must be restored");
+
+    // Lock was released — a fresh step on a different mut resource succeeds.
+    let touch_r2 = |_w: &World, r: &mut R2| {
+        r.0 = 99;
+        Vec::new()
+    };
+    Schedule::new()
+        .with_phase(Phase::new("second").with_mut_system(touch_r2))
+        .step(&mut world);
+    assert_eq!(world.resource::<R2>(), Some(&R2(99)));
+}
