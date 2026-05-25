@@ -21,7 +21,7 @@ use crate::{
     world::World,
 };
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     collections::{HashMap, HashSet},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -70,6 +70,8 @@ pub struct Phase {
     mut_resources: HashSet<TypeId>,
     reducers: HashMap<TypeId, Arc<dyn ErasedReducer>>,
     default_strategy: Option<DefaultStrategy>,
+    parallel: bool,
+    parallel_reduce: bool,
 }
 
 impl Phase {
@@ -81,7 +83,35 @@ impl Phase {
             mut_resources: HashSet::new(),
             reducers: HashMap::new(),
             default_strategy: None,
+            parallel: false,
+            parallel_reduce: false,
         }
+    }
+
+    /// Enables concurrent execution of this phase's systems.
+    ///
+    /// Defaults to off. When set, the phase's systems — mut and read alike — run
+    /// concurrently inside `Phase::step` via `std::thread::scope`. The framework gives
+    /// no order guarantee between systems; reducers must be order-independent (see
+    /// [`Reducer`](crate::Reducer)). Idempotent — calling twice has the same effect as
+    /// once. Composes with [`parallel_reduce`](Self::parallel_reduce).
+    #[must_use]
+    pub fn parallel(mut self) -> Self {
+        self.parallel = true;
+        self
+    }
+
+    /// Enables concurrent execution of this phase's reducer fan-out.
+    ///
+    /// Defaults to off. When set, each `(component, entity)` reduction group runs on its
+    /// own task inside `Phase::step`. Useful when reducers are heavy or the world has
+    /// many entities; can regress small worlds with cheap reducers (the thread-spawn
+    /// overhead exceeds the per-group work). Orthogonal to [`parallel`](Self::parallel) —
+    /// use either, both, or neither. Idempotent.
+    #[must_use]
+    pub fn parallel_reduce(mut self) -> Self {
+        self.parallel_reduce = true;
+        self
     }
 
     /// Registers a read-only system. The framework gives no ordering guarantees
@@ -279,6 +309,150 @@ impl Phase {
             world.spawn(bundle);
         }
     }
+}
+
+/// Looks up the reducer for `type_id`, falling back to the phase's default strategy. Used
+/// by both the serial and parallel reduce paths.
+fn dispatch_reducer(
+    type_id: TypeId,
+    entity: EntityId,
+    changes: Vec<ErasedChange>,
+    world: &World,
+    phase_name: &str,
+    reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,
+    default_strategy: Option<DefaultStrategy>,
+) -> Option<AnyComponent> {
+    let current = world.raw_get_component(&type_id, entity);
+    match reducers.get(&type_id) {
+        Some(reducer) => reducer.reduce(current, changes),
+        None => match default_strategy {
+            Some(strategy) => strategy.reduce(current, changes),
+            None => panic!(
+                "phase '{}' has no reducer registered for {:?} and no default strategy set",
+                phase_name, type_id
+            ),
+        },
+    }
+}
+
+/// Runs `entries` concurrently via `std::thread::scope`. Mut entries' resources are taken
+/// before fan-out and put back after join — including on panic — so the consistency
+/// invariant from feature 4 D16 carries through to parallel mode. Returns per-entry
+/// `Proposals` in registration order; re-raises the first panic after every put-back has
+/// run.
+#[allow(dead_code)] // wired up in step 5
+fn run_systems_parallel(
+    entries: &[PhaseEntry],
+    world: &mut World,
+    phase_name: &str,
+) -> Vec<Proposals> {
+    let mut slots: Vec<Option<Box<dyn Any + Send>>> = entries
+        .iter()
+        .map(|entry| match entry {
+            PhaseEntry::Mut(sys) => Some(sys.take_resources(world, phase_name)),
+            PhaseEntry::Read(_) => None,
+        })
+        .collect();
+
+    let world_ref: &World = &*world;
+    let mut results: Vec<Result<Proposals, Box<dyn Any + Send>>> =
+        Vec::with_capacity(entries.len());
+
+    std::thread::scope(|s| {
+        let handles: Vec<_> = entries
+            .iter()
+            .zip(slots.iter_mut())
+            .map(|(entry, slot)| {
+                s.spawn(move || -> Result<Proposals, Box<dyn Any + Send>> {
+                    catch_unwind(AssertUnwindSafe(|| match entry {
+                        PhaseEntry::Read(sys) => sys.run(world_ref),
+                        PhaseEntry::Mut(sys) => {
+                            let bag = slot.as_mut().expect("BUG: mut entry has no slot");
+                            sys.run_taken(world_ref, bag.as_mut())
+                        }
+                    }))
+                })
+            })
+            .collect();
+        for handle in handles {
+            results.push(handle.join().unwrap_or_else(Err));
+        }
+    });
+
+    for (entry, slot) in entries.iter().zip(slots) {
+        if let (PhaseEntry::Mut(sys), Some(bag)) = (entry, slot) {
+            sys.put_back(world, bag);
+        }
+    }
+
+    let mut out = Vec::with_capacity(results.len());
+    let mut first_err: Option<Box<dyn Any + Send>> = None;
+    for r in results {
+        match r {
+            Ok(p) => out.push(p),
+            Err(e) if first_err.is_none() => first_err = Some(e),
+            Err(_) => {} // subsequent panics dropped; first one wins
+        }
+    }
+    if let Some(err) = first_err {
+        resume_unwind(err);
+    }
+    out
+}
+
+/// Reduces `groups` concurrently via `std::thread::scope`. One task per group; returns
+/// the resolved values in arbitrary order (apply does not depend on order). Re-raises the
+/// first panic after the scope joins.
+#[allow(dead_code)] // wired up in step 5
+fn run_reduce_parallel(
+    groups: Vec<((TypeId, EntityId), Vec<ErasedChange>)>,
+    world: &World,
+    phase_name: &str,
+    reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,
+    default_strategy: Option<DefaultStrategy>,
+) -> Vec<(TypeId, EntityId, Option<AnyComponent>)> {
+    type ReduceResult = (TypeId, EntityId, Option<AnyComponent>);
+    let mut results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> =
+        Vec::with_capacity(groups.len());
+
+    std::thread::scope(|s| {
+        let handles: Vec<_> = groups
+            .into_iter()
+            .map(|((type_id, entity), changes)| {
+                s.spawn(move || -> Result<ReduceResult, Box<dyn Any + Send>> {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        let resolved = dispatch_reducer(
+                            type_id,
+                            entity,
+                            changes,
+                            world,
+                            phase_name,
+                            reducers,
+                            default_strategy,
+                        );
+                        (type_id, entity, resolved)
+                    }))
+                })
+            })
+            .collect();
+        for handle in handles {
+            results.push(handle.join().unwrap_or_else(Err));
+        }
+    });
+
+    let mut out = Vec::with_capacity(results.len());
+    let mut first_err: Option<Box<dyn Any + Send>> = None;
+    for r in results {
+        match r {
+            Ok(v) => out.push(v),
+            Err(e) if first_err.is_none() => first_err = Some(e),
+            Err(_) => {}
+        }
+    }
+    if let Some(err) = first_err {
+        resume_unwind(err);
+    }
+    out
 }
 
 impl fmt::Debug for Phase {
