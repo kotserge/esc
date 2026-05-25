@@ -15,7 +15,7 @@ use crate::{
     erased::{
         AnyComponent, Erased, ErasedChange, ErasedMutSystem, ErasedReducer, IntoErasedMutSystem,
     },
-    proposal::{Proposal, ProposalKind},
+    proposal::{Proposal, ProposalKind, Proposals},
     reducer::Reducer,
     system::System,
     world::World,
@@ -186,7 +186,7 @@ impl Phase {
         world.lock_resources(&self.name, &self.mut_resources);
 
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut batches: Vec<Vec<Proposal>> = Vec::with_capacity(self.entries.len());
+            let mut batches: Vec<Proposals> = Vec::with_capacity(self.entries.len());
             for entry in &self.entries {
                 let batch = match entry {
                     PhaseEntry::Read(system) => system.run(world),

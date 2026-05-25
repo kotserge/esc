@@ -18,7 +18,7 @@ struct GridBounds2D {
 
 // Systems
 
-fn life(world: &World) -> Vec<Proposal> {
+fn life(world: &World) -> Proposals {
     let by_position = get_entities_by_position(world);
 
     world

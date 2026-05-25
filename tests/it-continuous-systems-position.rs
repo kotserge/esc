@@ -6,7 +6,7 @@ struct Position {
     y: f32,
 }
 
-fn translate(world: &World) -> Vec<Proposal> {
+fn translate(world: &World) -> Proposals {
     world
         .query()
         .with::<Position>()

@@ -11,8 +11,8 @@ fn within_phase_systems_run_in_registration_order() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new());
 
-    let set_to_one = move |_w: &World| vec![Proposal::set(entity, Value(1))];
-    let set_to_two = move |_w: &World| vec![Proposal::set(entity, Value(2))];
+    let set_to_one = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(1))]);
+    let set_to_two = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(2))]);
 
     Schedule::new()
         .with_phase(
@@ -31,10 +31,10 @@ fn phase_b_sees_phase_a_writes() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new());
 
-    let write_in_a = move |_w: &World| vec![Proposal::set(entity, Value(10))];
+    let write_in_a = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(10))]);
     let read_in_b = move |w: &World| {
         let v = w.get::<Value>(entity).unwrap().0;
-        vec![Proposal::set(entity, Value(v * 2))]
+        Proposals::from_iter([Proposal::set(entity, Value(v * 2))])
     };
 
     Schedule::new()
@@ -58,12 +58,13 @@ fn phase_b_sees_phase_a_spawn() {
     let mut world = World::new();
     let observed = Arc::new(Mutex::new(usize::MAX));
 
-    let spawn_in_a = |_w: &World| vec![Proposal::spawn(ComponentBundle::new().with(Marker))];
+    let spawn_in_a =
+        |_w: &World| Proposals::from_iter([Proposal::spawn(ComponentBundle::new().with(Marker))]);
     let count_in_b = {
         let observed = Arc::clone(&observed);
         move |w: &World| {
             *observed.lock().unwrap() = w.query().with::<Marker>().into_iter().count();
-            Vec::new()
+            Proposals::new()
         }
     };
 
@@ -81,12 +82,12 @@ fn phase_b_sees_phase_a_despawn() {
     let entity = world.spawn(ComponentBundle::new().with(Marker));
     let observed = Arc::new(Mutex::new(usize::MAX));
 
-    let despawn_in_a = move |_w: &World| vec![Proposal::despawn(entity)];
+    let despawn_in_a = move |_w: &World| Proposals::from_iter([Proposal::despawn(entity)]);
     let count_in_b = {
         let observed = Arc::clone(&observed);
         move |w: &World| {
             *observed.lock().unwrap() = w.query().with::<Marker>().into_iter().count();
-            Vec::new()
+            Proposals::new()
         }
     };
 
@@ -115,16 +116,16 @@ fn per_phase_reducers_are_independent() {
     let entity = world.spawn(ComponentBundle::new());
 
     let set_in_a = move |_w: &World| {
-        vec![
+        Proposals::from_iter([
             Proposal::set(entity, Value(1)),
             Proposal::set(entity, Value(2)),
-        ]
+        ])
     };
     let set_in_b = move |_w: &World| {
-        vec![
+        Proposals::from_iter([
             Proposal::set(entity, Value(10)),
             Proposal::set(entity, Value(20)),
-        ]
+        ])
     };
 
     Schedule::new()
@@ -151,7 +152,7 @@ fn missing_reducer_on_phase_a_panics_even_if_phase_b_has_one() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new());
 
-    let set_in_a = move |_w: &World| vec![Proposal::set(entity, Value(1))];
+    let set_in_a = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(1))]);
 
     Schedule::new()
         .with_phase(Phase::new("a").with_system(set_in_a))
@@ -164,10 +165,10 @@ fn empty_phase_is_a_noop() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new());
 
-    let write_in_a = move |_w: &World| vec![Proposal::set(entity, Value(7))];
+    let write_in_a = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(7))]);
     let double_in_b = move |w: &World| {
         let v = w.get::<Value>(entity).unwrap().0;
-        vec![Proposal::set(entity, Value(v * 2))]
+        Proposals::from_iter([Proposal::set(entity, Value(v * 2))])
     };
 
     Schedule::new()
@@ -194,7 +195,7 @@ fn cloned_phase_executes_each_registration() {
 
     let increment = move |w: &World| {
         let v = w.get::<Value>(entity).unwrap().0;
-        vec![Proposal::set(entity, Value(v + 1))]
+        Proposals::from_iter([Proposal::set(entity, Value(v + 1))])
     };
 
     let inc_phase = Phase::new("inc")
@@ -214,7 +215,7 @@ fn phase_step_can_be_called_without_a_schedule() {
     let mut world = World::new();
     let entity = world.spawn(ComponentBundle::new());
 
-    let write = move |_w: &World| vec![Proposal::set(entity, Value(42))];
+    let write = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(42))]);
 
     let phase = Phase::new("solo")
         .with_default_strategy(DefaultStrategy::LastWriteWins)

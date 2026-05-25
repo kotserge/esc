@@ -2,7 +2,7 @@
 //! reducers and mutable systems without naming concrete component or resource types.
 
 use crate::component::{Component, ComponentChange};
-use crate::proposal::Proposal;
+use crate::proposal::Proposals;
 use crate::reducer::Reducer;
 use crate::resource::Resource;
 use crate::world::World;
@@ -83,7 +83,7 @@ mod sealed {
 pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     /// Runs the system, taking each declared resource out of the world for the
     /// duration of the call and putting it back afterwards (panic-safe).
-    fn run(&self, world: &mut World, phase_name: &str) -> Vec<Proposal>;
+    fn run(&self, world: &mut World, phase_name: &str) -> Proposals;
 
     /// The `TypeId`s of every resource the system declares `&mut` access to,
     /// in the order they appear in the system's signature.
@@ -124,9 +124,9 @@ impl<R1: Resource, F> ErasedMut1<R1, F> {
 impl<R1, F> ErasedMutSystem for ErasedMut1<R1, F>
 where
     R1: Resource,
-    F: Fn(&World, &mut R1) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Vec<Proposal> {
+    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
         let mut s1: Option<R1> = None;
         let result = catch_unwind(AssertUnwindSafe(|| {
             s1 = Some(take_or_panic::<R1>(world, phase_name));
@@ -172,9 +172,9 @@ impl<R1, R2, F> ErasedMutSystem for ErasedMut2<R1, R2, F>
 where
     R1: Resource,
     R2: Resource,
-    F: Fn(&World, &mut R1, &mut R2) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1, &mut R2) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Vec<Proposal> {
+    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
         let mut s1: Option<R1> = None;
         let mut s2: Option<R2> = None;
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -229,9 +229,9 @@ where
     R1: Resource,
     R2: Resource,
     R3: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Vec<Proposal> {
+    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
         let mut s1: Option<R1> = None;
         let mut s2: Option<R2> = None;
         let mut s3: Option<R3> = None;
@@ -297,9 +297,9 @@ where
     R2: Resource,
     R3: Resource,
     R4: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Vec<Proposal> {
+    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
         let mut s1: Option<R1> = None;
         let mut s2: Option<R2> = None;
         let mut s3: Option<R3> = None;
@@ -343,8 +343,8 @@ where
 /// stores.
 ///
 /// Blanket-implemented for plain functions and closures with 1–4 `&mut R` parameters:
-/// `Fn(&World, &mut R1) -> Vec<Proposal>`, `Fn(&World, &mut R1, &mut R2) -> Vec<Proposal>`,
-/// `Fn(&World, &mut R1, &mut R2, &mut R3) -> Vec<Proposal>`, and four. The `Marker` type
+/// `Fn(&World, &mut R1) -> Proposals`, `Fn(&World, &mut R1, &mut R2) -> Proposals`,
+/// `Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals`, and four. The `Marker` type
 /// parameter exists only to disambiguate the per-arity impls; users never name it.
 ///
 /// Users hand a function to the per-phase mutable-system builder; this trait is what
@@ -360,16 +360,16 @@ where
 /// struct Counts(Vec<u32>);
 ///
 /// // 1-arity: one declared `&mut R`.
-/// fn tick(_w: &World, clock: &mut Clock) -> Vec<Proposal> {
+/// fn tick(_w: &World, clock: &mut Clock) -> Proposals {
 ///     clock.0 += 1;
-///     Vec::new()
+///     Proposals::new()
 /// }
 ///
 /// // 2-arity: two declared `&mut R`, kept in lock-step within a single system.
-/// fn maintain(_w: &World, index: &mut Index, counts: &mut Counts) -> Vec<Proposal> {
+/// fn maintain(_w: &World, index: &mut Index, counts: &mut Counts) -> Proposals {
 ///     index.0.clear();
 ///     counts.0.clear();
-///     Vec::new()
+///     Proposals::new()
 /// }
 ///
 /// let _phase = Phase::new("tick")
@@ -384,7 +384,7 @@ pub trait IntoErasedMutSystem<Marker> {
 impl<R1, F> IntoErasedMutSystem<(R1,)> for F
 where
     R1: Resource,
-    F: Fn(&World, &mut R1) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1) -> Proposals + Send + Sync + 'static,
 {
     fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
         Arc::new(ErasedMut1::<R1, F>::new(self))
@@ -395,7 +395,7 @@ impl<R1, R2, F> IntoErasedMutSystem<(R1, R2)> for F
 where
     R1: Resource,
     R2: Resource,
-    F: Fn(&World, &mut R1, &mut R2) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1, &mut R2) -> Proposals + Send + Sync + 'static,
 {
     fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
         Arc::new(ErasedMut2::<R1, R2, F>::new(self))
@@ -407,7 +407,7 @@ where
     R1: Resource,
     R2: Resource,
     R3: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals + Send + Sync + 'static,
 {
     fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
         Arc::new(ErasedMut3::<R1, R2, R3, F>::new(self))
@@ -420,7 +420,7 @@ where
     R2: Resource,
     R3: Resource,
     R4: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Vec<Proposal> + Send + Sync + 'static,
+    F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Proposals + Send + Sync + 'static,
 {
     fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
         Arc::new(ErasedMut4::<R1, R2, R3, R4, F>::new(self))

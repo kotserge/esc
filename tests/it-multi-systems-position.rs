@@ -6,7 +6,7 @@ struct Position {
     y: i32,
 }
 
-fn move_east(world: &World) -> Vec<Proposal> {
+fn move_east(world: &World) -> Proposals {
     world
         .query()
         .with::<Position>()
@@ -15,7 +15,7 @@ fn move_east(world: &World) -> Vec<Proposal> {
         .collect()
 }
 
-fn move_north(world: &World) -> Vec<Proposal> {
+fn move_north(world: &World) -> Proposals {
     world
         .query()
         .with::<Position>()
@@ -24,7 +24,7 @@ fn move_north(world: &World) -> Vec<Proposal> {
         .collect()
 }
 
-fn move_north_east_east(world: &World) -> Vec<Proposal> {
+fn move_north_east_east(world: &World) -> Proposals {
     world
         .query()
         .with::<Position>()

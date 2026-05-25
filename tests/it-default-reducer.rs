@@ -5,21 +5,21 @@ struct Health(i32);
 #[derive(Debug, PartialEq)]
 struct Score(i32);
 
-fn set_health_to_five(world: &World) -> Vec<Proposal> {
+fn set_health_to_five(world: &World) -> Proposals {
     world
         .entities()
         .map(|entity| Proposal::set(entity, Health(5)))
         .collect()
 }
 
-fn add_three_to_score(world: &World) -> Vec<Proposal> {
+fn add_three_to_score(world: &World) -> Proposals {
     world
         .entities()
         .map(|entity| Proposal::set(entity, Score(3)))
         .collect()
 }
 
-fn add_four_to_score(world: &World) -> Vec<Proposal> {
+fn add_four_to_score(world: &World) -> Proposals {
     world
         .entities()
         .map(|entity| Proposal::set(entity, Score(4)))

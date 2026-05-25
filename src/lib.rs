@@ -24,7 +24,7 @@ pub use crate::component::{Component, ComponentBundle, ComponentChange};
 pub use crate::entity::EntityId;
 pub use crate::erased::IntoErasedMutSystem;
 pub use crate::phase::{DefaultStrategy, Phase};
-pub use crate::proposal::Proposal;
+pub use crate::proposal::{Proposal, Proposals};
 pub use crate::query::Query;
 pub use crate::reducer::Reducer;
 pub use crate::resource::Resource;
@@ -38,7 +38,7 @@ pub mod prelude {
     pub use crate::entity::EntityId;
     pub use crate::erased::IntoErasedMutSystem;
     pub use crate::phase::{DefaultStrategy, Phase};
-    pub use crate::proposal::Proposal;
+    pub use crate::proposal::{Proposal, Proposals};
     pub use crate::query::Query;
     pub use crate::reducer::Reducer;
     pub use crate::resource::Resource;

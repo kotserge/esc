@@ -27,7 +27,7 @@ fn mut_system_mutates_resource() {
 
     let bump = |_w: &World, c: &mut Counter| {
         c.0 += 5;
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -47,7 +47,7 @@ fn mut_system_reads_other_resource_via_world() {
 
     let copy_tag_len = |w: &World, c: &mut Counter| {
         c.0 = w.resource::<Tag>().unwrap().0.len() as i32;
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -66,11 +66,11 @@ fn phase_b_sees_phase_a_resource_mutation() {
 
     let double = |_w: &World, c: &mut Counter| {
         c.0 *= 2;
-        Vec::new()
+        Proposals::new()
     };
     let add_ten = |_w: &World, c: &mut Counter| {
         c.0 += 10;
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -91,7 +91,7 @@ fn mut_system_proposals_apply_at_phase_end() {
 
     let mutate_and_propose = move |_w: &World, c: &mut Counter| {
         c.0 = 42;
-        vec![Proposal::set(entity, Marker)]
+        Proposals::from_iter([Proposal::set(entity, Marker)])
     };
 
     Schedule::new()
@@ -113,11 +113,11 @@ fn mut_system_proposals_apply_at_phase_end() {
 fn duplicate_mut_registration_panics() {
     let a = |_w: &World, c: &mut Counter| {
         c.0 += 1;
-        Vec::new()
+        Proposals::new()
     };
     let b = |_w: &World, c: &mut Counter| {
         c.0 += 1;
-        Vec::new()
+        Proposals::new()
     };
 
     let _ = Phase::new("dup").with_mut_system(a).with_mut_system(b);
@@ -133,11 +133,11 @@ fn read_of_locked_resource_panics() {
 
     let bump = |_w: &World, c: &mut Counter| {
         c.0 += 1;
-        Vec::new()
+        Proposals::new()
     };
     let read = |w: &World| {
         let _ = w.resource::<Counter>().unwrap();
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -156,7 +156,7 @@ fn two_arity_mut_system() {
     let pair = |_w: &World, a: &mut R1, b: &mut R2| {
         a.0 = 7;
         b.0 = 9;
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -182,7 +182,7 @@ fn four_arity_mut_system() {
         b.0 = 2;
         c.0 = 3;
         d.0 = 4;
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -200,8 +200,8 @@ fn four_arity_mut_system() {
 #[test]
 #[should_panic(expected = "already has a mutable system declaring &mut")]
 fn multi_arity_overlap_panics() {
-    let first = |_w: &World, _a: &mut R1, _b: &mut R2| Vec::new();
-    let second = |_w: &World, _b: &mut R2, _c: &mut R3| Vec::new();
+    let first = |_w: &World, _a: &mut R1, _b: &mut R2| Proposals::new();
+    let second = |_w: &World, _b: &mut R2, _c: &mut R3| Proposals::new();
 
     let _ = Phase::new("p")
         .with_mut_system(first)
@@ -230,7 +230,7 @@ fn phase_step_in_isolation_with_mut_system() {
 
     let bump = |_w: &World, c: &mut Counter| {
         c.0 += 3;
-        Vec::new()
+        Proposals::new()
     };
 
     Phase::new("solo").with_mut_system(bump).step(&mut world);
@@ -248,7 +248,7 @@ fn missing_resource_panic_message() {
 
     let bump = |_w: &World, c: &mut Counter| {
         c.0 += 1;
-        Vec::new()
+        Proposals::new()
     };
 
     Schedule::new()
@@ -265,7 +265,7 @@ fn consistency_on_mut_system_panic() {
     let mut world = World::new();
     world.insert_resource(Counter(7));
 
-    let boom = |_w: &World, _c: &mut Counter| -> Vec<Proposal> {
+    let boom = |_w: &World, _c: &mut Counter| -> Proposals {
         panic!("intentional");
     };
 
@@ -291,9 +291,9 @@ fn consistency_on_read_system_panic_releases_lock() {
 
     let touch_r1 = |_w: &World, r: &mut R1| {
         r.0 = 1;
-        Vec::new()
+        Proposals::new()
     };
-    let panicking_read = |_w: &World| -> Vec<Proposal> { panic!("boom") };
+    let panicking_read = |_w: &World| -> Proposals { panic!("boom") };
 
     let first = Schedule::new().with_phase(
         Phase::new("first")
@@ -308,7 +308,7 @@ fn consistency_on_read_system_panic_releases_lock() {
     // Lock was released — a fresh step on a different mut resource succeeds.
     let touch_r2 = |_w: &World, r: &mut R2| {
         r.0 = 99;
-        Vec::new()
+        Proposals::new()
     };
     Schedule::new()
         .with_phase(Phase::new("second").with_mut_system(touch_r2))
