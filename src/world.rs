@@ -10,6 +10,15 @@ use crate::{
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 
+/// Tracks the resources mutably borrowed by the currently executing phase.
+///
+/// Lifecycle: set by [`World::lock_resources`] at the start of a phase's step and
+/// cleared by [`World::unlock_resources`] before the step returns (including on unwind).
+pub(crate) struct LockedResources {
+    pub(crate) phase_name: String,
+    pub(crate) type_ids: HashSet<TypeId>,
+}
+
 /// Owns every entity, the components attached to them, and the world's resources.
 ///
 /// Components are stored column-per-type. Mutate a world directly to set it up, then let
@@ -20,6 +29,7 @@ pub struct World {
     next_id: u64,
     entities: HashSet<EntityId>,
     columns: HashMap<TypeId, HashMap<EntityId, AnyComponent>>,
+    pub(crate) locked: Option<LockedResources>,
 }
 
 impl World {
@@ -34,8 +44,59 @@ impl World {
     }
 
     /// Borrows the resource of type `R`, or `None` if none was inserted.
+    ///
+    /// # Panics
+    /// Panics if `R` is mutably borrowed by a system in the currently executing
+    /// phase. Outside of `Phase::step` this never panics.
     pub fn resource<R: Resource>(&self) -> Option<&R> {
+        self.assert_unlocked::<R>();
         self.resources.get::<R>()
+    }
+
+    /// Mutably borrows the resource of type `R`, or `None` if none was inserted.
+    ///
+    /// Intended for setup and teardown outside of [`Phase::step`](crate::Phase::step) —
+    /// systems running inside a phase receive `&mut R` through the per-phase
+    /// mutable-system builder on [`Phase`](crate::Phase).
+    ///
+    /// # Panics
+    /// Panics if `R` is mutably borrowed by a system in the currently executing
+    /// phase. Outside of `Phase::step` this never panics.
+    pub fn resource_mut<R: Resource>(&mut self) -> Option<&mut R> {
+        self.assert_unlocked::<R>();
+        self.resources.get_mut::<R>()
+    }
+
+    #[allow(dead_code)] // wired up in step 2 (ErasedMutN take/run/insert)
+    pub(crate) fn take_resource<R: Resource>(&mut self) -> Option<R> {
+        self.resources.remove::<R>()
+    }
+
+    #[allow(dead_code)] // wired up in step 3 (Phase::step lock dance)
+    pub(crate) fn lock_resources(&mut self, phase_name: &str, type_ids: &HashSet<TypeId>) {
+        self.locked = Some(LockedResources {
+            phase_name: phase_name.to_string(),
+            type_ids: type_ids.clone(),
+        });
+    }
+
+    #[allow(dead_code)] // wired up in step 3 (Phase::step lock dance)
+    pub(crate) fn unlock_resources(&mut self) {
+        self.locked = None;
+    }
+
+    fn assert_unlocked<R: Resource>(&self) {
+        if let Some(lock) = &self.locked
+            && lock.type_ids.contains(&TypeId::of::<R>())
+        {
+            panic!(
+                "resource '{}' is mutably borrowed by phase '{}'; \
+                 access via the system's &mut R parameter, \
+                 or move the reader to a different phase",
+                std::any::type_name::<R>(),
+                lock.phase_name,
+            );
+        }
     }
 
     /// Spawns a new entity carrying `bundle` and returns its id.

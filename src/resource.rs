@@ -28,4 +28,19 @@ impl Resources {
     pub(crate) fn get<R: Resource>(&self) -> Option<&R> {
         self.by_type.get(&TypeId::of::<R>())?.downcast_ref::<R>()
     }
+
+    /// Mutably borrows the resource of type `R`, if present.
+    pub(crate) fn get_mut<R: Resource>(&mut self) -> Option<&mut R> {
+        self.by_type
+            .get_mut(&TypeId::of::<R>())?
+            .downcast_mut::<R>()
+    }
+
+    /// Removes and returns the resource of type `R`, if present.
+    #[allow(dead_code)] // wired up in step 2 (ErasedMutN take/run/insert)
+    pub(crate) fn remove<R: Resource>(&mut self) -> Option<R> {
+        self.by_type
+            .remove(&TypeId::of::<R>())
+            .map(|boxed| *boxed.downcast::<R>().unwrap())
+    }
 }
