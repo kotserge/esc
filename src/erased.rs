@@ -80,7 +80,6 @@ mod sealed {
 /// Sealed: only the per-arity wrappers in this crate ([`ErasedMut1`]..[`ErasedMut4`])
 /// implement it. Users obtain an `Arc<dyn ErasedMutSystem>` exclusively through
 /// [`IntoErasedMutSystem::into_erased`].
-#[allow(dead_code)] // methods are dispatched starting in step 3 (Phase::step)
 pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     /// Runs the system, taking each declared resource out of the world for the
     /// duration of the call and putting it back afterwards (panic-safe).
@@ -91,7 +90,6 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     fn resource_type_ids(&self) -> &'static [TypeId];
 }
 
-#[allow(dead_code)] // called from ErasedMutN::run starting in step 3
 fn take_or_panic<R: Resource>(world: &mut World, phase_name: &str) -> R {
     world.take_resource::<R>().unwrap_or_else(|| {
         panic!(
@@ -103,7 +101,6 @@ fn take_or_panic<R: Resource>(world: &mut World, phase_name: &str) -> R {
     })
 }
 
-#[allow(dead_code)] // `system` and `TYPE_IDS` are read by the ErasedMutSystem impl in step 3
 pub(crate) struct ErasedMut1<R1, F> {
     system: F,
     _markers: PhantomData<fn() -> R1>,
@@ -120,7 +117,6 @@ impl<R1, F> ErasedMut1<R1, F> {
 
 impl<R1, F> sealed::Sealed for ErasedMut1<R1, F> {}
 
-#[allow(dead_code)] // read by the ErasedMutSystem impl in step 3
 impl<R1: Resource, F> ErasedMut1<R1, F> {
     const TYPE_IDS: &'static [TypeId] = &[TypeId::of::<R1>()];
 }
@@ -152,7 +148,6 @@ where
     }
 }
 
-#[allow(dead_code)] // `system` and `TYPE_IDS` are read by the ErasedMutSystem impl in step 3
 pub(crate) struct ErasedMut2<R1, R2, F> {
     system: F,
     _markers: PhantomData<fn() -> (R1, R2)>,
@@ -169,7 +164,6 @@ impl<R1, R2, F> ErasedMut2<R1, R2, F> {
 
 impl<R1, R2, F> sealed::Sealed for ErasedMut2<R1, R2, F> {}
 
-#[allow(dead_code)] // read by the ErasedMutSystem impl in step 3
 impl<R1: Resource, R2: Resource, F> ErasedMut2<R1, R2, F> {
     const TYPE_IDS: &'static [TypeId] = &[TypeId::of::<R1>(), TypeId::of::<R2>()];
 }
@@ -208,7 +202,6 @@ where
     }
 }
 
-#[allow(dead_code)] // `system` and `TYPE_IDS` are read by the ErasedMutSystem impl in step 3
 pub(crate) struct ErasedMut3<R1, R2, R3, F> {
     system: F,
     #[allow(clippy::type_complexity)]
@@ -226,7 +219,6 @@ impl<R1, R2, R3, F> ErasedMut3<R1, R2, R3, F> {
 
 impl<R1, R2, R3, F> sealed::Sealed for ErasedMut3<R1, R2, R3, F> {}
 
-#[allow(dead_code)] // read by the ErasedMutSystem impl in step 3
 impl<R1: Resource, R2: Resource, R3: Resource, F> ErasedMut3<R1, R2, R3, F> {
     const TYPE_IDS: &'static [TypeId] =
         &[TypeId::of::<R1>(), TypeId::of::<R2>(), TypeId::of::<R3>()];
@@ -273,7 +265,6 @@ where
     }
 }
 
-#[allow(dead_code)] // `system` and `TYPE_IDS` are read by the ErasedMutSystem impl in step 3
 pub(crate) struct ErasedMut4<R1, R2, R3, R4, F> {
     system: F,
     #[allow(clippy::type_complexity)]
@@ -291,7 +282,6 @@ impl<R1, R2, R3, R4, F> ErasedMut4<R1, R2, R3, R4, F> {
 
 impl<R1, R2, R3, R4, F> sealed::Sealed for ErasedMut4<R1, R2, R3, R4, F> {}
 
-#[allow(dead_code)] // read by the ErasedMutSystem impl in step 3
 impl<R1: Resource, R2: Resource, R3: Resource, R4: Resource, F> ErasedMut4<R1, R2, R3, R4, F> {
     const TYPE_IDS: &'static [TypeId] = &[
         TypeId::of::<R1>(),

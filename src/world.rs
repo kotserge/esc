@@ -67,12 +67,10 @@ impl World {
         self.resources.get_mut::<R>()
     }
 
-    #[allow(dead_code)] // wired up in step 2 (ErasedMutN take/run/insert)
     pub(crate) fn take_resource<R: Resource>(&mut self) -> Option<R> {
         self.resources.remove::<R>()
     }
 
-    #[allow(dead_code)] // wired up in step 3 (Phase::step lock dance)
     pub(crate) fn lock_resources(&mut self, phase_name: &str, type_ids: &HashSet<TypeId>) {
         self.locked = Some(LockedResources {
             phase_name: phase_name.to_string(),
@@ -80,7 +78,6 @@ impl World {
         });
     }
 
-    #[allow(dead_code)] // wired up in step 3 (Phase::step lock dance)
     pub(crate) fn unlock_resources(&mut self) {
         self.locked = None;
     }

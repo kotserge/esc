@@ -12,7 +12,9 @@
 use crate::{
     component::{Component, ComponentBundle},
     entity::EntityId,
-    erased::{AnyComponent, Erased, ErasedChange, ErasedReducer},
+    erased::{
+        AnyComponent, Erased, ErasedChange, ErasedMutSystem, ErasedReducer, IntoErasedMutSystem,
+    },
     proposal::{Proposal, ProposalKind},
     reducer::Reducer,
     system::System,
@@ -22,6 +24,7 @@ use std::{
     any::TypeId,
     collections::{HashMap, HashSet},
     fmt,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::Arc,
 };
 
@@ -49,15 +52,22 @@ impl DefaultStrategy {
     }
 }
 
+/// A read-only or mutable entry stored on a [`Phase`].
+#[derive(Clone)]
+enum PhaseEntry {
+    Read(Arc<dyn System>),
+    Mut(Arc<dyn ErasedMutSystem>),
+}
+
 /// A single full step cycle within a [`Schedule`](crate::Schedule).
 ///
 /// Built via [`Phase::new`] and the `with_*` builders. Cloning a phase shares
-/// its systems and reducers via [`Arc`] (no deep copy); invisible for the
-/// read-only `fn(&World) -> Vec<Proposal>` systems esc supports today.
+/// its systems and reducers via [`Arc`] (no deep copy).
 #[derive(Clone)]
 pub struct Phase {
     name: String,
-    systems: Vec<Arc<dyn System>>,
+    entries: Vec<PhaseEntry>,
+    mut_resources: HashSet<TypeId>,
     reducers: HashMap<TypeId, Arc<dyn ErasedReducer>>,
     default_strategy: Option<DefaultStrategy>,
 }
@@ -67,16 +77,65 @@ impl Phase {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            systems: Vec::new(),
+            entries: Vec::new(),
+            mut_resources: HashSet::new(),
             reducers: HashMap::new(),
             default_strategy: None,
         }
     }
 
-    /// Registers a system. Systems within a phase run in registration order.
+    /// Registers a read-only system. The framework gives no ordering guarantees
+    /// between systems on the same phase; if ordering matters, split into
+    /// separate phases.
     #[must_use]
     pub fn with_system<S: System + 'static>(mut self, system: S) -> Self {
-        self.systems.push(Arc::new(system));
+        self.entries.push(PhaseEntry::Read(Arc::new(system)));
+        self
+    }
+
+    /// Registers a mutable system that receives `&mut R` for 1–4 declared
+    /// resource types. The framework gives no ordering guarantees between
+    /// systems on the same phase; if ordering matters, split into separate
+    /// phases.
+    ///
+    /// While the system runs, each declared resource is briefly taken out of
+    /// the world; the body must use the `&mut R` parameters rather than
+    /// [`World::resource`]. Any other system in the same phase that attempts
+    /// to read a declared resource via [`World::resource`] panics with a
+    /// message naming the phase and the resource type.
+    ///
+    /// # Panics
+    /// - Panics at registration if any of the system's declared `&mut R` types
+    ///   were already declared by an earlier mutable system on this phase
+    ///   (each resource may be mutated by at most one system per phase).
+    /// - Panics at step time if a declared `R` is not present on the world.
+    /// - Panics at step time if another system in this phase reads a declared
+    ///   `R` via [`World::resource`].
+    ///
+    /// # Consistency
+    /// If the system (or any other system in this phase) panics, declared
+    /// resources are restored to the world and the phase-scope lock is
+    /// released before the panic propagates. The user's resource data may
+    /// still be logically inconsistent — that's the user's bug — but the
+    /// framework's structural state is.
+    #[must_use]
+    pub fn with_mut_system<S, M>(mut self, system: S) -> Self
+    where
+        S: IntoErasedMutSystem<M>,
+    {
+        let erased = system.into_erased();
+        for id in erased.resource_type_ids() {
+            // Duplicate-detection is reported on first collision; the partially
+            // populated `mut_resources` is discarded along with `self` since the
+            // builder consumes by value and a panic unwinds past the caller.
+            if !self.mut_resources.insert(*id) {
+                panic!(
+                    "phase '{}' already has a mutable system declaring &mut {:?}",
+                    self.name, id
+                );
+            }
+        }
+        self.entries.push(PhaseEntry::Mut(erased));
         self
     }
 
@@ -103,21 +162,47 @@ impl Phase {
     /// Collects proposals from every system, drops those targeting despawned or
     /// missing entities, reduces the rest per `(component, entity)`, then applies
     /// despawns, reductions, and spawns — in that order. Returns immediately if
-    /// the phase has no systems.
+    /// the phase has no entries.
     ///
     /// # Panics
-    /// Panics if a `Set` or `Remove` proposal targets a component type with no
-    /// registered reducer on this phase and the phase has no default strategy set.
+    /// - Panics if a `Set` or `Remove` proposal targets a component type with no
+    ///   registered reducer on this phase and the phase has no default strategy set.
+    /// - Panics if any mutable system on this phase declares `&mut R` but `R` is
+    ///   not present on the world.
+    /// - Panics if any system in this phase calls [`World::resource`] for a
+    ///   resource declared `&mut` by another system in the phase.
+    ///
+    /// # Consistency
+    /// After return *or* panic during system execution, every resource on the
+    /// world at entry is on the world at exit, and the phase-scope resource
+    /// lock is released. (The pre-existing missing-reducer panic during the
+    /// reduce/apply pass may still leave component state half-applied; see
+    /// `docs/feature/4-mutable-resources/research.md` D16.)
     pub fn step(&self, world: &mut World) {
-        if self.systems.is_empty() {
+        if self.entries.is_empty() {
             return;
         }
 
-        let batches: Vec<Vec<Proposal>> = self
-            .systems
-            .iter()
-            .map(|system| system.run(world))
-            .collect();
+        world.lock_resources(&self.name, &self.mut_resources);
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut batches: Vec<Vec<Proposal>> = Vec::with_capacity(self.entries.len());
+            for entry in &self.entries {
+                let batch = match entry {
+                    PhaseEntry::Read(system) => system.run(world),
+                    PhaseEntry::Mut(wrapper) => wrapper.run(world, &self.name),
+                };
+                batches.push(batch);
+            }
+            batches
+        }));
+
+        world.unlock_resources();
+
+        let batches = match result {
+            Ok(b) => b,
+            Err(payload) => resume_unwind(payload),
+        };
 
         let mut by_component: HashMap<(TypeId, EntityId), Vec<ErasedChange>> = HashMap::new();
         let mut spawns: Vec<ComponentBundle> = Vec::new();
@@ -189,9 +274,20 @@ impl Phase {
 
 impl fmt::Debug for Phase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let read_systems = self
+            .entries
+            .iter()
+            .filter(|e| matches!(e, PhaseEntry::Read(_)))
+            .count();
+        let mut_systems = self
+            .entries
+            .iter()
+            .filter(|e| matches!(e, PhaseEntry::Mut(_)))
+            .count();
         f.debug_struct("Phase")
             .field("name", &self.name)
-            .field("systems", &self.systems.len())
+            .field("read_systems", &read_systems)
+            .field("mut_systems", &mut_systems)
             .field("reducers", &self.reducers.len())
             .field("default_strategy", &self.default_strategy)
             .finish()

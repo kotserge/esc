@@ -37,7 +37,6 @@ impl Resources {
     }
 
     /// Removes and returns the resource of type `R`, if present.
-    #[allow(dead_code)] // wired up in step 2 (ErasedMutN take/run/insert)
     pub(crate) fn remove<R: Resource>(&mut self) -> Option<R> {
         self.by_type
             .remove(&TypeId::of::<R>())
