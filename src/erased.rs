@@ -1,7 +1,7 @@
 //! Type-erasure machinery: lets the [`Schedule`](crate::Schedule) store and invoke
 //! reducers and mutable systems without naming concrete component or resource types.
 
-use crate::component::{Component, ComponentChange};
+use crate::component::{Changes, Component, ComponentChange};
 use crate::proposal::Proposals;
 use crate::reducer::Reducer;
 use crate::resource::Resource;
@@ -53,7 +53,7 @@ impl<C: Component, R: Reducer<C>> ErasedReducer for Erased<C, R> {
         changes: Vec<ErasedChange>,
     ) -> Option<AnyComponent> {
         let current = current.and_then(|erased| erased.downcast_ref::<C>());
-        let typed_changes = changes
+        let typed_changes: Changes<C> = changes
             .into_iter()
             .map(|change| match change {
                 ErasedChange::Set(value) => ComponentChange::Set(

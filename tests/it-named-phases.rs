@@ -99,7 +99,7 @@ fn phase_b_sees_phase_a_despawn() {
     assert_eq!(*observed.lock().unwrap(), 0);
 }
 
-fn sum_sets(current: Option<&Value>, changes: Vec<ComponentChange<Value>>) -> Option<Value> {
+fn sum_sets(current: Option<&Value>, changes: Changes<Value>) -> Option<Value> {
     let mut total = current.map(|v| v.0).unwrap_or(0);
     for change in changes {
         match change {

@@ -26,10 +26,7 @@ fn add_four_to_score(world: &World) -> Proposals {
         .collect()
 }
 
-fn sum_score_changes(
-    current: Option<&Score>,
-    changes: Vec<ComponentChange<Score>>,
-) -> Option<Score> {
+fn sum_score_changes(current: Option<&Score>, changes: Changes<Score>) -> Option<Score> {
     let start = current.map_or(0, |score| score.0);
     let total = changes.into_iter().fold(start, |acc, change| match change {
         ComponentChange::Set(score) => acc + score.0,

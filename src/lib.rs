@@ -20,7 +20,7 @@ mod schedule;
 mod system;
 mod world;
 
-pub use crate::component::{Component, ComponentBundle, ComponentChange};
+pub use crate::component::{Changes, Component, ComponentBundle, ComponentChange};
 pub use crate::entity::EntityId;
 pub use crate::erased::IntoErasedMutSystem;
 pub use crate::phase::{DefaultStrategy, Phase};
@@ -34,7 +34,7 @@ pub use crate::world::World;
 
 /// Re-exports the full public API for `use esc::prelude::*;`.
 pub mod prelude {
-    pub use crate::component::{Component, ComponentBundle, ComponentChange};
+    pub use crate::component::{Changes, Component, ComponentBundle, ComponentChange};
     pub use crate::entity::EntityId;
     pub use crate::erased::IntoErasedMutSystem;
     pub use crate::phase::{DefaultStrategy, Phase};

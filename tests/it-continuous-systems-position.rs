@@ -15,10 +15,7 @@ fn translate(world: &World) -> Proposals {
         .collect()
 }
 
-fn position_reducer(
-    current: Option<&Position>,
-    changes: Vec<ComponentChange<Position>>,
-) -> Option<Position> {
+fn position_reducer(current: Option<&Position>, changes: Changes<Position>) -> Option<Position> {
     let mut next = current.copied().unwrap_or_default();
     for change in changes {
         match change {

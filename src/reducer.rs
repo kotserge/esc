@@ -1,6 +1,6 @@
 //! Reducers — collapse every proposed change to a component into its next value.
 
-use crate::component::{Component, ComponentChange};
+use crate::component::{Changes, Component};
 
 /// Resolves all proposed changes to a single component on a single entity.
 ///
@@ -8,18 +8,21 @@ use crate::component::{Component, ComponentChange};
 /// Blanket-implemented for any matching closure or `fn`, so a plain function works as a
 /// reducer.
 pub trait Reducer<C: Component>: Send + Sync + 'static {
-    /// Collapses `changes` — given in system order — against the `current` value.
+    /// Collapses `changes` against the `current` value.
     ///
-    /// Returns the next value, or `None` to leave the component absent.
-    fn reduce(&self, current: Option<&C>, changes: Vec<ComponentChange<C>>) -> Option<C>;
+    /// `changes` carries the proposed updates for this `(component, entity)` pair within
+    /// the phase. The framework makes **no** ordering guarantees about iteration order —
+    /// reducers must be order-independent (commutative). Returns the next value, or
+    /// `None` to leave the component absent.
+    fn reduce(&self, current: Option<&C>, changes: Changes<C>) -> Option<C>;
 }
 
 impl<C, F> Reducer<C> for F
 where
     C: Component,
-    F: Fn(Option<&C>, Vec<ComponentChange<C>>) -> Option<C> + Send + Sync + 'static,
+    F: Fn(Option<&C>, Changes<C>) -> Option<C> + Send + Sync + 'static,
 {
-    fn reduce(&self, current: Option<&C>, changes: Vec<ComponentChange<C>>) -> Option<C> {
+    fn reduce(&self, current: Option<&C>, changes: Changes<C>) -> Option<C> {
         self(current, changes)
     }
 }

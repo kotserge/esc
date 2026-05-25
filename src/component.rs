@@ -40,3 +40,76 @@ pub enum ComponentChange<C> {
     /// Remove the component from the entity.
     Remove,
 }
+
+/// Unordered bag of [`ComponentChange`]s for one `(component, entity)` pair, passed to a
+/// [`Reducer`](crate::Reducer).
+///
+/// The framework makes **no** ordering guarantees about iteration order — reducers must be
+/// order-independent (commutative). Two systems each proposing a write to the same pair may
+/// be observed in either order. The container exposes builder-style `push` / `extend` and
+/// iteration but no indexing, no `sort`, no `Deref<Target = Vec>`.
+pub struct Changes<C: Component> {
+    items: Vec<ComponentChange<C>>,
+}
+
+impl<C: Component> Changes<C> {
+    /// Creates an empty `Changes<C>`.
+    pub fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    /// Appends one change.
+    pub fn push(&mut self, change: ComponentChange<C>) {
+        self.items.push(change);
+    }
+
+    /// Appends every change from `iter`.
+    pub fn extend<I: IntoIterator<Item = ComponentChange<C>>>(&mut self, iter: I) {
+        self.items.extend(iter);
+    }
+
+    /// Number of changes carried.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether no changes are carried.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Iterates the changes in some unspecified order.
+    pub fn iter(&self) -> impl Iterator<Item = &ComponentChange<C>> {
+        self.items.iter()
+    }
+}
+
+impl<C: Component> Default for Changes<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<C: Component> IntoIterator for Changes<C> {
+    type Item = ComponentChange<C>;
+    type IntoIter = std::vec::IntoIter<ComponentChange<C>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
+impl<'a, C: Component> IntoIterator for &'a Changes<C> {
+    type Item = &'a ComponentChange<C>;
+    type IntoIter = std::slice::Iter<'a, ComponentChange<C>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<C: Component> FromIterator<ComponentChange<C>> for Changes<C> {
+    fn from_iter<I: IntoIterator<Item = ComponentChange<C>>>(iter: I) -> Self {
+        Self {
+            items: iter.into_iter().collect(),
+        }
+    }
+}
