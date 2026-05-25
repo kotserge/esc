@@ -216,24 +216,28 @@ impl Phase {
         world.lock_resources(&self.name, &self.mut_resources);
 
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let mut batches: Vec<Proposals> = Vec::with_capacity(self.entries.len());
-            for entry in &self.entries {
-                match entry {
-                    PhaseEntry::Read(system) => batches.push(system.run(world)),
-                    PhaseEntry::Mut(wrapper) => {
-                        let mut slot = wrapper.take_resources(world, &self.name);
-                        let inner = catch_unwind(AssertUnwindSafe(|| {
-                            wrapper.run_taken(&*world, slot.as_mut())
-                        }));
-                        wrapper.put_back(world, slot);
-                        match inner {
-                            Ok(proposals) => batches.push(proposals),
-                            Err(payload) => resume_unwind(payload),
+            if self.parallel {
+                run_systems_parallel(&self.entries, world, &self.name)
+            } else {
+                let mut batches: Vec<Proposals> = Vec::with_capacity(self.entries.len());
+                for entry in &self.entries {
+                    match entry {
+                        PhaseEntry::Read(system) => batches.push(system.run(world)),
+                        PhaseEntry::Mut(wrapper) => {
+                            let mut slot = wrapper.take_resources(world, &self.name);
+                            let inner = catch_unwind(AssertUnwindSafe(|| {
+                                wrapper.run_taken(&*world, slot.as_mut())
+                            }));
+                            wrapper.put_back(world, slot);
+                            match inner {
+                                Ok(proposals) => batches.push(proposals),
+                                Err(payload) => resume_unwind(payload),
+                            }
                         }
                     }
                 }
+                batches
             }
-            batches
         }));
 
         world.unlock_resources();
@@ -279,23 +283,31 @@ impl Phase {
             world.despawn(*entity);
         }
 
-        let resolved: Vec<_> = by_component
-            .into_iter()
-            .map(|((type_id, entity), changes)| {
-                let current = world.raw_get_component(&type_id, entity);
-                let next = match self.reducers.get(&type_id) {
-                    Some(reducer) => reducer.reduce(current, changes),
-                    None => match self.default_strategy {
-                        Some(strategy) => strategy.reduce(current, changes),
-                        None => panic!(
-                            "phase '{}' has no reducer registered for {:?} and no default strategy set",
-                            self.name, type_id
-                        ),
-                    },
-                };
-                (type_id, entity, next)
-            })
-            .collect();
+        let resolved: Vec<_> = if self.parallel_reduce {
+            run_reduce_parallel(
+                by_component.into_iter().collect(),
+                world,
+                &self.name,
+                &self.reducers,
+                self.default_strategy,
+            )
+        } else {
+            by_component
+                .into_iter()
+                .map(|((type_id, entity), changes)| {
+                    let next = dispatch_reducer(
+                        type_id,
+                        entity,
+                        changes,
+                        world,
+                        &self.name,
+                        &self.reducers,
+                        self.default_strategy,
+                    );
+                    (type_id, entity, next)
+                })
+                .collect()
+        };
 
         for (type_id, entity, next) in resolved {
             match next {
@@ -340,7 +352,6 @@ fn dispatch_reducer(
 /// invariant from feature 4 D16 carries through to parallel mode. Returns per-entry
 /// `Proposals` in registration order; re-raises the first panic after every put-back has
 /// run.
-#[allow(dead_code)] // wired up in step 5
 fn run_systems_parallel(
     entries: &[PhaseEntry],
     world: &mut World,
@@ -403,7 +414,6 @@ fn run_systems_parallel(
 /// Reduces `groups` concurrently via `std::thread::scope`. One task per group; returns
 /// the resolved values in arbitrary order (apply does not depend on order). Re-raises the
 /// first panic after the scope joins.
-#[allow(dead_code)] // wired up in step 5
 fn run_reduce_parallel(
     groups: Vec<((TypeId, EntityId), Vec<ErasedChange>)>,
     world: &World,
