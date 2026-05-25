@@ -347,8 +347,35 @@ where
 /// `Fn(&World, &mut R1, &mut R2, &mut R3) -> Vec<Proposal>`, and four. The `Marker` type
 /// parameter exists only to disambiguate the per-arity impls; users never name it.
 ///
-/// Users hand a function to the per-phase mutable-system builder; this trait is what makes
-/// that builder accept any of the four shapes.
+/// Users hand a function to the per-phase mutable-system builder; this trait is what
+/// makes that builder accept any of the four shapes.
+///
+/// # Example
+///
+/// ```
+/// use esc::prelude::*;
+///
+/// struct Clock(u64);
+/// struct Index(Vec<u32>);
+/// struct Counts(Vec<u32>);
+///
+/// // 1-arity: one declared `&mut R`.
+/// fn tick(_w: &World, clock: &mut Clock) -> Vec<Proposal> {
+///     clock.0 += 1;
+///     Vec::new()
+/// }
+///
+/// // 2-arity: two declared `&mut R`, kept in lock-step within a single system.
+/// fn maintain(_w: &World, index: &mut Index, counts: &mut Counts) -> Vec<Proposal> {
+///     index.0.clear();
+///     counts.0.clear();
+///     Vec::new()
+/// }
+///
+/// let _phase = Phase::new("tick")
+///     .with_mut_system(tick)
+///     .with_mut_system(maintain);
+/// ```
 pub trait IntoErasedMutSystem<Marker> {
     /// Erases the system into the trait-object form the phase stores.
     fn into_erased(self) -> Arc<dyn ErasedMutSystem>;
