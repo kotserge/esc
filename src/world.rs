@@ -43,6 +43,42 @@ impl World {
         self.resources.insert(resource)
     }
 
+    /// Builder-style counterpart to [`insert_resource`](Self::insert_resource).
+    ///
+    /// ```
+    /// use esc::prelude::*;
+    ///
+    /// struct Bounds(u32, u32);
+    ///
+    /// let world = World::new().with_resource(Bounds(5, 5));
+    /// assert!(world.resource::<Bounds>().is_some());
+    /// ```
+    #[must_use]
+    pub fn with_resource<R: Resource>(mut self, resource: R) -> Self {
+        self.insert_resource(resource);
+        self
+    }
+
+    /// Builder-style counterpart to [`spawn`](Self::spawn) that drops the returned
+    /// [`EntityId`]. Useful when populating a world with entities you won't need
+    /// to refer to by id; fall back to [`spawn`](Self::spawn) when you do.
+    ///
+    /// ```
+    /// use esc::prelude::*;
+    ///
+    /// struct Tile;
+    ///
+    /// let world = World::new()
+    ///     .with_entity(ComponentBundle::new().with(Tile))
+    ///     .with_entity(ComponentBundle::new().with(Tile));
+    /// assert_eq!(world.entities().count(), 2);
+    /// ```
+    #[must_use]
+    pub fn with_entity(mut self, bundle: ComponentBundle) -> Self {
+        self.spawn(bundle);
+        self
+    }
+
     /// Borrows the resource of type `R`, or `None` if none was inserted.
     ///
     /// # Panics
