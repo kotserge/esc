@@ -188,11 +188,20 @@ impl Phase {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut batches: Vec<Proposals> = Vec::with_capacity(self.entries.len());
             for entry in &self.entries {
-                let batch = match entry {
-                    PhaseEntry::Read(system) => system.run(world),
-                    PhaseEntry::Mut(wrapper) => wrapper.run(world, &self.name),
-                };
-                batches.push(batch);
+                match entry {
+                    PhaseEntry::Read(system) => batches.push(system.run(world)),
+                    PhaseEntry::Mut(wrapper) => {
+                        let mut slot = wrapper.take_resources(world, &self.name);
+                        let inner = catch_unwind(AssertUnwindSafe(|| {
+                            wrapper.run_taken(&*world, slot.as_mut())
+                        }));
+                        wrapper.put_back(world, slot);
+                        match inner {
+                            Ok(proposals) => batches.push(proposals),
+                            Err(payload) => resume_unwind(payload),
+                        }
+                    }
+                }
             }
             batches
         }));

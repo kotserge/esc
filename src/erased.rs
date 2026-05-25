@@ -8,7 +8,6 @@ use crate::resource::Resource;
 use crate::world::World;
 use std::any::{Any, TypeId};
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 /// A type-erased component value.
@@ -80,10 +79,32 @@ mod sealed {
 /// Sealed: only the per-arity wrappers in this crate ([`ErasedMut1`]..[`ErasedMut4`])
 /// implement it. Users obtain an `Arc<dyn ErasedMutSystem>` exclusively through
 /// [`IntoErasedMutSystem::into_erased`].
+///
+/// The three-method shape — `take_resources`, `run_taken`, `put_back` — lets the caller
+/// drive the take/run/put-back cycle from the outside. That separation is what makes
+/// running mut systems concurrently with read-only systems possible: the executor takes
+/// every mut system's declared resources up front, fans every system out, and walks the
+/// slots calling `put_back` after join. Callers are responsible for `catch_unwind` around
+/// `run_taken` and for invoking `put_back` unconditionally so the consistency invariant
+/// holds on panic.
 pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
-    /// Runs the system, taking each declared resource out of the world for the
-    /// duration of the call and putting it back afterwards (panic-safe).
-    fn run(&self, world: &mut World, phase_name: &str) -> Proposals;
+    /// Removes this system's declared resources from `world` and returns them in an
+    /// opaque owned bag.
+    ///
+    /// # Panics
+    /// Panics if any declared resource is absent (the message names the phase and the
+    /// missing type).
+    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send>;
+
+    /// Runs the user's closure with `&World` and the `&mut R` references unpacked from
+    /// `taken`. The caller wraps this in `catch_unwind` and is responsible for calling
+    /// [`put_back`](Self::put_back) afterwards.
+    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals;
+
+    /// Returns the resources in `taken` to `world`. Must be called for every bag produced
+    /// by [`take_resources`](Self::take_resources) — including on panic during
+    /// [`run_taken`](Self::run_taken) — so the consistency invariant holds.
+    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>);
 
     /// The `TypeId`s of every resource the system declares `&mut` access to,
     /// in the order they appear in the system's signature.
@@ -126,21 +147,23 @@ where
     R1: Resource,
     F: Fn(&World, &mut R1) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
-        let mut s1: Option<R1> = None;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            s1 = Some(take_or_panic::<R1>(world, phase_name));
-            let world_ref: &World = &*world;
-            let r1 = s1.as_mut().unwrap();
-            (self.system)(world_ref, r1)
-        }));
-        if let Some(r) = s1.take() {
-            world.insert_resource(r);
-        }
-        match result {
-            Ok(proposals) => proposals,
-            Err(payload) => resume_unwind(payload),
-        }
+    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
+        let r1 = take_or_panic::<R1>(world, phase_name);
+        Box::new((r1,))
+    }
+
+    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
+        let slot = taken
+            .downcast_mut::<(R1,)>()
+            .expect("BUG: Path-X slot type mismatch");
+        (self.system)(world, &mut slot.0)
+    }
+
+    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
+        let (r1,) = *taken
+            .downcast::<(R1,)>()
+            .expect("BUG: Path-X slot type mismatch");
+        world.insert_resource(r1);
     }
 
     fn resource_type_ids(&self) -> &'static [TypeId] {
@@ -174,27 +197,26 @@ where
     R2: Resource,
     F: Fn(&World, &mut R1, &mut R2) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
-        let mut s1: Option<R1> = None;
-        let mut s2: Option<R2> = None;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            s1 = Some(take_or_panic::<R1>(world, phase_name));
-            s2 = Some(take_or_panic::<R2>(world, phase_name));
-            let world_ref: &World = &*world;
-            let r1 = s1.as_mut().unwrap();
-            let r2 = s2.as_mut().unwrap();
-            (self.system)(world_ref, r1, r2)
-        }));
-        if let Some(r) = s1.take() {
-            world.insert_resource(r);
-        }
-        if let Some(r) = s2.take() {
-            world.insert_resource(r);
-        }
-        match result {
-            Ok(proposals) => proposals,
-            Err(payload) => resume_unwind(payload),
-        }
+    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
+        let r1 = take_or_panic::<R1>(world, phase_name);
+        let r2 = take_or_panic::<R2>(world, phase_name);
+        Box::new((r1, r2))
+    }
+
+    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
+        let slot = taken
+            .downcast_mut::<(R1, R2)>()
+            .expect("BUG: Path-X slot type mismatch");
+        let (r1, r2) = slot;
+        (self.system)(world, r1, r2)
+    }
+
+    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
+        let (r1, r2) = *taken
+            .downcast::<(R1, R2)>()
+            .expect("BUG: Path-X slot type mismatch");
+        world.insert_resource(r1);
+        world.insert_resource(r2);
     }
 
     fn resource_type_ids(&self) -> &'static [TypeId] {
@@ -231,33 +253,28 @@ where
     R3: Resource,
     F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
-        let mut s1: Option<R1> = None;
-        let mut s2: Option<R2> = None;
-        let mut s3: Option<R3> = None;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            s1 = Some(take_or_panic::<R1>(world, phase_name));
-            s2 = Some(take_or_panic::<R2>(world, phase_name));
-            s3 = Some(take_or_panic::<R3>(world, phase_name));
-            let world_ref: &World = &*world;
-            let r1 = s1.as_mut().unwrap();
-            let r2 = s2.as_mut().unwrap();
-            let r3 = s3.as_mut().unwrap();
-            (self.system)(world_ref, r1, r2, r3)
-        }));
-        if let Some(r) = s1.take() {
-            world.insert_resource(r);
-        }
-        if let Some(r) = s2.take() {
-            world.insert_resource(r);
-        }
-        if let Some(r) = s3.take() {
-            world.insert_resource(r);
-        }
-        match result {
-            Ok(proposals) => proposals,
-            Err(payload) => resume_unwind(payload),
-        }
+    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
+        let r1 = take_or_panic::<R1>(world, phase_name);
+        let r2 = take_or_panic::<R2>(world, phase_name);
+        let r3 = take_or_panic::<R3>(world, phase_name);
+        Box::new((r1, r2, r3))
+    }
+
+    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
+        let slot = taken
+            .downcast_mut::<(R1, R2, R3)>()
+            .expect("BUG: Path-X slot type mismatch");
+        let (r1, r2, r3) = slot;
+        (self.system)(world, r1, r2, r3)
+    }
+
+    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
+        let (r1, r2, r3) = *taken
+            .downcast::<(R1, R2, R3)>()
+            .expect("BUG: Path-X slot type mismatch");
+        world.insert_resource(r1);
+        world.insert_resource(r2);
+        world.insert_resource(r3);
     }
 
     fn resource_type_ids(&self) -> &'static [TypeId] {
@@ -299,39 +316,30 @@ where
     R4: Resource,
     F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Proposals + Send + Sync + 'static,
 {
-    fn run(&self, world: &mut World, phase_name: &str) -> Proposals {
-        let mut s1: Option<R1> = None;
-        let mut s2: Option<R2> = None;
-        let mut s3: Option<R3> = None;
-        let mut s4: Option<R4> = None;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            s1 = Some(take_or_panic::<R1>(world, phase_name));
-            s2 = Some(take_or_panic::<R2>(world, phase_name));
-            s3 = Some(take_or_panic::<R3>(world, phase_name));
-            s4 = Some(take_or_panic::<R4>(world, phase_name));
-            let world_ref: &World = &*world;
-            let r1 = s1.as_mut().unwrap();
-            let r2 = s2.as_mut().unwrap();
-            let r3 = s3.as_mut().unwrap();
-            let r4 = s4.as_mut().unwrap();
-            (self.system)(world_ref, r1, r2, r3, r4)
-        }));
-        if let Some(r) = s1.take() {
-            world.insert_resource(r);
-        }
-        if let Some(r) = s2.take() {
-            world.insert_resource(r);
-        }
-        if let Some(r) = s3.take() {
-            world.insert_resource(r);
-        }
-        if let Some(r) = s4.take() {
-            world.insert_resource(r);
-        }
-        match result {
-            Ok(proposals) => proposals,
-            Err(payload) => resume_unwind(payload),
-        }
+    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
+        let r1 = take_or_panic::<R1>(world, phase_name);
+        let r2 = take_or_panic::<R2>(world, phase_name);
+        let r3 = take_or_panic::<R3>(world, phase_name);
+        let r4 = take_or_panic::<R4>(world, phase_name);
+        Box::new((r1, r2, r3, r4))
+    }
+
+    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
+        let slot = taken
+            .downcast_mut::<(R1, R2, R3, R4)>()
+            .expect("BUG: Path-X slot type mismatch");
+        let (r1, r2, r3, r4) = slot;
+        (self.system)(world, r1, r2, r3, r4)
+    }
+
+    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
+        let (r1, r2, r3, r4) = *taken
+            .downcast::<(R1, R2, R3, R4)>()
+            .expect("BUG: Path-X slot type mismatch");
+        world.insert_resource(r1);
+        world.insert_resource(r2);
+        world.insert_resource(r3);
+        world.insert_resource(r4);
     }
 
     fn resource_type_ids(&self) -> &'static [TypeId] {
