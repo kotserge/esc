@@ -21,14 +21,13 @@ From `description.md`, decided and not up for re-negotiation in research:
 - Proposal application order, despawn-before-reduce-before-spawn, default-strategy lookup, reducer dispatch — all unchanged.
 - Phase boundary remains serial: phase B starts only after phase A's reduce/apply is done.
 - `Resource: Send + Sync` requirement unchanged.
-- Determinism for `LastWriteWins` and per-component reducers must be preserved (`docs/feature/3-parallel-systems/description.md` open question 3).
+- Reducers are order-independent (commutative) — see Constraint 2 below. The framework does not contractually order proposals between systems; reducer output depends on the *set* of inputs, not the order they arrived.
 
 ## Constraints that drive every decision below
 
-1. **No external dependencies.** Per `CLAUDE.md`: "Rust edition 2024, no external dependencies." Rules out `rayon`, `bevy_tasks`, `tokio`, every other obvious option. Only `std` is available.
-2. **WASM target must compile.** Consumers may target `wasm32-unknown-unknown`. `std::thread::scope` on that target is not always available; the parallel code path needs to cfg-gate.
-3. **Determinism by default.** Reproducibility for a fixed seed has to hold. Per-system proposal collection in registration order is sufficient (proposals from each system go into their own bucket; buckets are concatenated in a fixed order before reducing).
-4. **No regression for sequential consumers.** Existing tests must pass unchanged. Parallel mode must be opt-in or transparent — never break a working schedule by upgrading.
+1. **External dependencies stay minimal.** `CLAUDE.md` documents the project as "no external dependencies" today. A mature option like `rayon` is on the table for this feature if it clearly pays for itself, but the bar is high: adding a dep (and its transitive tree) should produce a meaningfully better outcome than a `std`-only solution at the framework's scale. Reweighed in D1.
+2. **No order contract between systems or proposals.** Two systems in a phase may execute in any order; proposals from different systems may arrive at a reducer in any order. The framework therefore requires **reducers to be order-independent (commutative)** — given the same set of inputs in any order, they produce the same result. Order-independence is the user's responsibility for any reducer they register; in exchange, the framework gets to fan systems out without sorting. This is what makes parallel execution within a phase correctness-free.
+3. **No regression for sequential consumers.** Existing tests must pass unchanged. Parallel mode must be opt-in or transparent — never break a working schedule by upgrading.
 
 ## Guiding principles in play
 
@@ -41,14 +40,18 @@ From `description.md`, decided and not up for re-negotiation in research:
 
 ### D1 — Threading runtime
 
-The serial loop becomes a fan-out → join. Options:
+The serial loop becomes a fan-out → join. With Constraint 1 relaxed, rayon is a genuine option alongside `std`. Reweighing:
 
-- **Option A — `std::thread::scope`.** Stable since 1.63. Spawns one OS thread per `s.spawn` call; the scope joins automatically. Pure `std`. Borrowed data (e.g. `&World`) outlives the scope, so no `'static` requirement. Cost: thread spawn (~few µs on Linux) per system per tick. Fine when systems take ≥10–100µs each, wasteful when they take ≤1µs.
-- **Option B — Custom thread pool.** Pre-spawn N worker threads; dispatch system work via channels. No per-tick spawn cost. ~hundreds of lines of careful code, plus a panic-aware shutdown story. Bigger maintenance burden.
-- **Option C — Hand-rolled `std::thread::spawn` + join.** Identical perf to A but without scope-based borrow safety — closures must capture `Arc<World>` instead of `&World`. Worse ergonomics, same overhead.
-- **Excluded — rayon, bevy_tasks.** External dependencies, ruled out by project constraint.
+- **Option A — `std::thread::scope`.** Stable since 1.63, pure `std`. One OS thread per `s.spawn` call; the scope joins automatically. Borrowed data (e.g. `&World`) outlives the scope, so no `'static` requirement. Cost: thread spawn (~few µs on Linux) per system per tick.
+- **Option B — `rayon`.** Mature work-stealing thread pool. `par_iter` over the system list collapses the fan-out to one line. No per-tick spawn cost (pre-spawned workers shared across phases). Cost: external dep — rayon + crossbeam-deque + crossbeam-utils + crossbeam-epoch + a few transitive crates. Work-stealing is a real win when system durations are uneven.
+- **Option C — Custom thread pool.** Pre-spawn N worker threads; dispatch system work via channels. Same perf shape as B but in-tree. Hundreds of lines of careful code (panic-aware shutdown, channel lifecycle). Hard to justify without a workload that pushes both A and B.
+- **Option D — Hand-rolled `std::thread::spawn` + join.** Identical perf to A but without scope-based borrow safety — closures must capture `Arc<World>` instead of `&World`. Worse ergonomics, same overhead.
 
-For a framework with at most ~10 systems per phase and "heavy" systems in the ≥100µs range (where overhead is negligible), A is the right tradeoff. If we later see real workloads where spawn cost dominates, B is an additive refactor — `Phase` could grow an optional `ThreadPool` field and keep `thread::scope` as the default. **Recommendation: A — `std::thread::scope`.**
+Trade-off at the framework's scale: with ~10 systems per phase and "heavy" systems in the ≥100µs range, A's per-tick overhead is ~50µs total — under 1% of a 60Hz tick. B's win over A is on the order of tens of microseconds per tick, paid for with rayon's transitive tree (~6–8 crates joining a project that currently has zero). Work-stealing is a real advantage when systems are uneven, but for the projected phase sizes (≤~10 systems) it is unlikely to dominate.
+
+Given Constraint 1 still prefers `std` when it's adequate, and the swap from A → B is an additive refactor later (the `Phase::parallel()` setter does not need to expose the executor identity), A remains the right starting point. The framework can move to B if a real workload shows per-tick spawn cost as a top contributor.
+
+**Recommendation: A — `std::thread::scope`.** B is a documented upgrade path; C/D are not pursued. Note: OK, just short note on the possible rayon upgrade path.
 
 ### D2 — Granularity
 
@@ -60,30 +63,55 @@ A lands the principal win for sims with N independent systems and leaves the que
 
 **Recommendation: A — cross-system only this feature.** B is explicitly out of scope per the description's "Non-goals."
 
+**If a user needs entity-level parallelism today** (without waiting for B): the pieces are already in place.
+
+1. Collect query results into an owned snapshot: `let views: Vec<_> = world.query().with::<C>().into_iter().collect();`. Each view borrows `&'world` into the world; `Component: Send + Sync` makes those references shareable across threads.
+2. Chunk the snapshot and dispatch parallelism — `std::thread::scope` over `views.chunks(n)` (`std`-only), or `views.par_iter()` if the user has chosen to bring rayon as a *consumer* dep (their crate, not the framework). The world is `Sync` for the same reasons that justify D1's scope, so `&World` is shareable into the inner scope as well.
+3. Each parallel task builds a *local* `Proposals` via `Proposals::new()` + `push`. The system finishes by flattening per-chunk `Proposals` with `extend` (concat order doesn't matter — `Proposals` is an unordered bag per D12).
+
+Nothing in the framework needs to change to support this; the user's system body just returns the merged `Proposals` like any other. The `Proposals` newtype (D12) is exactly the bag shape that makes the merge step trivial. If a built-in `Query::par_iter` adapter ever lands (description's follow-on), it is strictly an ergonomic shortcut over this pattern, not a new capability.
+
 ### D3 — Mut systems under parallel execution
 
 Feature 4 left a subtle implementation question for this feature to resolve: can mut systems run in parallel?
 
-The safety side is solved: D4 forbids two mut systems on the same `R` in one phase, so all mut-system write sets are disjoint within a phase. Their concurrent execution is semantically safe.
+The safety side is solved: feature 4 D4 forbids two mut systems on the same `R` in one phase, so all mut-system write sets are disjoint within a phase. Their concurrent execution is semantically safe. `Resource: Send + Sync` is already required, so the resources themselves are thread-shareable.
 
 The structural side is the obstacle: `ErasedMutN::run` today takes `&mut World` (for the take/insert dance around `R`). `&mut World` cannot be shared across threads. Two paths to parallelize mut systems:
 
-- **Path X — Pre-take all mut resources.** Before the parallel fan-out, take every mut resource out of the world into per-system owned slots. Hand each parallel task its own owned `R` bundle plus `&World`. After the fan-out, put resources back into the world. Lets mut systems run in parallel with read-only systems and with each other. Requires reshaping `ErasedMutSystem` into `take` / `run_taken` / `put_back` methods.
-- **Path Y — Serialize mut systems before/after the parallel block.** Run mut systems sequentially first; then fan out read-only systems. Mut systems remain on the main thread with `&mut World`. Simpler — no `ErasedMutSystem` reshape. Loses parallelism for mut systems themselves, but mut systems are rare per phase (typically one or two) so the loss is small.
+- **Path X — Pre-take all mut resources, fan out everything.** Before the parallel fan-out, the executor takes every mut-declared resource out of the world into per-system owned slots. Each parallel task receives `&World` plus a disjoint `&mut`-to-its-slot. All systems — mut and read-only — run concurrently. After the fan-out joins, the executor walks the slots and puts each resource back into the world. Requires reshaping the sealed `ErasedMutSystem` trait into `take_resources` / `run_taken` / `put_back` methods.
+- **Path Y — Serialize mut systems before the parallel block.** Run mut systems sequentially first; then fan out read-only systems. Mut systems remain on the main thread with `&mut World`. Simpler — no `ErasedMutSystem` reshape. Loses parallelism for mut systems themselves, *and* blocks every read-only system from running while any mut system is running.
 
-Path Y is the smaller, safer first cut. Path X is the right destination but adds an erasure-layer reshape (worth deferring until a real workload demands it).
+**Decision: Path X.** Mut systems typically own the heavy state in a phase (a spatial-grid update, a tick of an owned simulation table, the evolution sim's `FoodGrid`) and are usually the longer-running systems. Serializing them under Y leaves the bigger win on the table: wall-clock under Y is `mut_sum + max(read_times)`; under X it is `max(mut_max, read_max)`. For the canonical "one heavy mut system + several lighter reads" shape, the difference is approximately `mut_time` per tick — exactly the cost this feature is trying to attack.
 
-There is one subtlety to call out: under Y, the relative order between mut systems and read-only systems becomes *deterministic implementation detail* (mut first, then reads). The user-facing contract from feature 4 D5 says "no order between systems in a phase" — so consumers should not rely on this internal ordering, and the framework reserves the right to change it (e.g. moving to Path X later). The phase-scope lock (D14) still fires if a read-only system reads a `&mut`-declared `R`, so the no-cross-talk contract holds regardless of order.
+**Implementation shape:**
 
-**Recommendation: Path Y — mut systems serial, read-only systems parallel.** Path X is a documented follow-on if a future workload makes it worth the erasure-layer reshape.
+- The sealed `ErasedMutSystem` trait (`src/erased.rs`) grows three methods in place of today's single `run`:
+  - `take_resources(&self, world: &mut World) -> Box<dyn Any + Send>` — pulls this system's mut resources out of the world into an opaque owned bag.
+  - `run_taken(&self, world: &World, taken: &mut dyn Any, phase_name: &str) -> Proposals` — runs the user's closure with `&World` and the unpacked `&mut R` references derived from the bag.
+  - `put_back(&self, world: &mut World, taken: Box<dyn Any + Send>)` — returns the resources to the world.
+  
+  Each `ErasedMutN<R1..Rn, F>` knows its arity and types statically, so it downcasts the bag internally. The public surface (the user's `|world: &World, counter: &mut Counter| -> Proposals` closure shape) is unchanged.
+- The executor's flow:
+  1. Walk all mut systems in registration order, calling `take_resources`. Collect into `Vec<Box<dyn Any + Send>>` (one slot per mut system).
+  2. Enter `std::thread::scope`. For each parallel task — mut and read alike — `spawn` a closure capturing `&World` (always shareable) plus, for mut systems, a disjoint `&mut Box<dyn Any + Send>` obtained via `iter_mut().zip(...)`.
+  3. After join, walk the slots and call `put_back` for each.
+- Panic safety: `catch_unwind` moves from inside `ErasedMutN::run` to around each spawn body in the executor. On panic the slot still owns its (possibly partially mutated) resource — `put_back` runs unconditionally for every slot before any panic is re-raised. The D16 consistency invariant carries over unchanged: the framework's structural state (all resources present, lock released) is consistent on panic, even if the user's data is logically inconsistent.
+- The phase-scope lock from feature 4 D14 still fires if a read-only system tries to read a `&mut`-declared `R`. Under Path X the resource is physically absent from the world during fan-out (not just locked), but the lock catches the access first so the panic message is unchanged.
 
-### D4 — Determinism / proposal ordering
+**Cost:** the `ErasedMutSystem` reshape is bounded — it's a sealed trait, the only impls are the 4 arities of `ErasedMutN` in `src/erased.rs`, and the public closure-side API stays the same. Worth one commit on its own before the executor work lands.
 
-After feature 4, `Phase::step` already collects per-system proposal batches into a `Vec<Vec<Proposal>>` in iteration order before reducing. Carrying that shape through to the parallel implementation gives determinism for free: each system writes to its own slot in a fixed-position vector; after the fan-out joins, the slots are read in registration order and flattened. The reducer then sees the same input it would have seen sequentially.
+### D4 — Proposal collection shape
 
-`LastWriteWins`, the per-type reducers, and the default-strategy resolution all see the same `Vec<ErasedChange>` in the same order they do today.
+Per Constraint 2, reducers are order-independent — the framework owes no contractual order between systems' contributions. That frees the implementation to pick the most convenient shape:
 
-**Recommendation: per-system bucket collection in pre-allocated slots, concatenation in registration order, reduce/apply unchanged.** No non-deterministic mode in this feature.
+- **Option A — Per-system buckets in pre-allocated slots, concatenated after join.** Natural shape; serial mode already produces a `Vec<Vec<Proposal>>` in iteration order. Each parallel task writes its own owned slot — no synchronization needed during the fan-out. After join, slots are flattened in registration order. The registration order is incidental (a convenient way to walk the slots), not a contract.
+- **Option B — Concurrent push into a shared `Mutex<Vec<Proposal>>`.** Smaller per-task allocation; introduces lock contention on every proposal emission. No correctness gain.
+- **Option C — Lockless concurrent collector (e.g. per-thread thread-local accumulators).** More machinery for no correctness gain.
+
+A is the simplest, matches the serial path exactly, and avoids any cross-thread synchronization during the hot fan-out. The reduce/apply pipeline downstream is unchanged.
+
+**Recommendation: A — per-system buckets, flattened in registration order after join.** The flatten order is implementation convenience, not a guarantee; reducers must remain order-independent (Constraint 2).
 
 ### D5 — Default behavior
 
@@ -117,20 +145,31 @@ let resolved: Vec<_> = by_component
     .collect();
 ```
 
-Each `(TypeId, EntityId)` group is independent; `par_iter` would work. Whether it's worth it depends on group count per tick and reducer cost. For a sim with 1000 entities each touched by 3 reducers, the per-group cost is single-digit nanoseconds — parallelism cost likely beats the gain. For a sim with 100K entities and a heavy custom reducer, parallelism could win.
+Each `(TypeId, EntityId)` group is independent — different components on different entities, no shared mutable state across groups. The group call is a type-erased reducer fn pointer + the group's `Vec<ErasedChange>` + the current value in the world. `Reducer<C>: Send + Sync` is already required, so reducers are thread-shareable; `World: Sync`, so per-task current-value reads are safe.
 
-This is a follow-on the description already calls out as separable. **Recommendation: serial reduce/apply in this feature.** Revisit if a real workload shows the reduce loop is hot.
+With D3 / Path X landing the `std::thread::scope` machinery anyway, opt-in reduce parallelism is a small additive step rather than a separate effort. The follow-on framing from the previous D7 stands only if we *also* deferred the system fan-out; since we are not, deferring just reduce parallelism leaves a knob the user might reasonably want.
 
-### D8 — WASM compatibility
+**Cost/benefit cliff** — and crucially, *different* from system fan-out's cliff:
 
-`std::thread::scope` requires `std::thread`, which is not available on `wasm32-unknown-unknown` by default (it requires `+atomics` and isn't on stable for that target). Consumers on wasm need the framework to compile and run, just sequentially.
+- 1000 entities × 3 reducers = ~3000 groups, each call single-digit ns — parallelism cost dominates. Net regression.
+- 100K entities, or a heavy custom reducer — parallelism wins meaningfully.
+- A worked example: a phase with 3 systems × 100µs each + 300 light-reducer groups. Parallel systems wins ~200µs; parallel reduce loses ~20µs (scope spawn cost > 1.5µs of serial reduce work). Same phase, opposite verdicts.
 
-- **Option A — `cfg(target_arch = "wasm32")` gate.** The parallel code path is compiled out on wasm; `Phase::parallel()` is still callable (no-op or compile-time pass-through) and `Phase::step` always runs serially on wasm.
-- **Option B — `cfg(target_has_atomic = "ptr")` gate.** More precise — gates on whether atomics exist (the actual requirement for threading). Same effect for typical wasm targets.
+That asymmetry argues against coupling the two axes into one switch. API options:
 
-A is simpler and matches the consumer's mental model ("wasm = no threads"). The `Phase::parallel()` setter compiles unconditionally; the *runtime* code path differs.
+- **Option A — Unified `Phase::parallel()` covers both.** One knob. Simple. But for any phase where the two cliffs disagree, the user gets the wrong answer on one axis with no way to opt out.
+- **Option B — Separate switches: `Phase::parallel()` (systems) + `Phase::parallel_reduce()` (reduce loop).** Two orthogonal `#[must_use]` builders, both default off, both compose with each other. Slightly more API surface; matches the framework's per-knob builder pattern.
+- **Option C — Defer entirely.** The shape the previous D7 had. Cheap now to skip, but means a future feature with a re-touch of `Phase::step` to add the reduce switch.
 
-**Recommendation: A — `cfg(target_arch = "wasm32")` gate.** `Phase::parallel()` becomes a no-op on wasm (the setter exists, but `Phase::step`'s wasm code path ignores it and runs serially). Document the no-op in the setter's doc.
+**Recommendation: B — separate switches.** The two parallelization axes have different cost cliffs; coupling them creates a regression risk that no single user signal can resolve. `Phase::parallel_reduce()` is `#[must_use]`, defaults off, and lights up the same `thread::scope` executor against the `by_component` groups when set. The four valid combinations (neither / systems only / reduce only / both) all make sense for some workload.
+
+**Implementation note:** the reduce loop becomes a `std::thread::scope` fan-out over the `by_component` groups (collected into a `Vec<((TypeId, EntityId), Vec<ErasedChange>)>` first so the scope has a slice to walk with `iter().zip(...)`). Per-group output is a `(TypeId, EntityId, Option<AnyComponent>)`, collected after join and fed to the apply step exactly as in serial mode. No order between groups; no shared mutable state; `catch_unwind` wraps each spawn body consistent with D3's executor.
+
+### D8 — WASM compatibility (dropped)
+
+Per the constraint update, WASM is not a supported target for this framework. The parallel code path can call `std::thread::scope` unconditionally — no cfg-gates, no wasm no-op, no special-casing in `Phase::parallel()`.
+
+**Confirmed out of scope.**
 
 ### D9 — Mutex elision (moot)
 
@@ -138,61 +177,102 @@ Feature 4 already eliminated the `FoodGrid` `Mutex` workaround by giving mut sys
 
 **Confirmed out of scope.**
 
-### D10 — System access declarations (mostly settled)
+### D10 — System access declarations (settled)
 
-Description question 8 asked whether to add bevy-style per-system `Query<&A, &mut B>`-shaped access declarations to enable parallelism. Feature 4 settled the mut side: mut systems declare resources via `Phase::with_mut_system`. Read-only systems still take `&World` and the lock catches them at runtime.
+Description question 8 asked whether to add bevy-style per-system `Query<&A, &mut B>`-shaped access declarations to enable parallelism. Feature 4 settled the mut side: mut systems declare their resources via `Phase::with_mut_system`. Read-only systems still take `&World` and the lock catches them at runtime.
 
 For *this* feature, no new declarations are needed:
 - Read-only systems share `&World` — always safe.
-- Mut systems serialize against each other via Path Y (D3).
-- The phase-scope lock (D14) catches any read-only system that touches a `&mut`-declared `R`.
-
-If we later move to Path X (D3 follow-on), still no new declarations needed — the `resource_type_ids()` already on `ErasedMutSystem` is the existing access set.
+- Mut systems are disjoint by D4 (no two mut systems share an `R` in a phase); the executor takes each system's declared resources up front (per D3 / Path X) using the existing `resource_type_ids()` on `ErasedMutSystem` as the access set.
+- The phase-scope lock (feature 4 D14) catches any read-only system that touches a `&mut`-declared `R`.
 
 **Confirmed: no new declarations.**
 
 ### D11 — Test coverage
 
-The parallel mode must produce identical end-state to the serial mode. Coverage:
+The parallel mode must produce the same end-state as the serial mode for any order-independent reducer. Coverage:
 
-1. **Existing tests pass unchanged.** All 14 existing tests run on the serial code path (the default); none touch `Phase::parallel()`. No regression risk.
+1. **Existing tests pass unchanged.** The existing test suite runs on the serial code path (the default); none touch `Phase::parallel()`. No regression risk.
 2. **Cross-mode equivalence test.** A new test file builds a schedule with several read-only systems, runs it once serially and once with `.parallel()`, and asserts the final world state matches. Same inputs → same outputs.
-3. **Parallel-with-mut-system test.** A phase with one mut system and several read-only systems, `.parallel()` enabled, runs end-to-end and produces the expected state (the mut system runs first per Path Y, then read-only systems fan out).
+3. **Parallel-with-mut-system test.** A phase with one or more mut systems and several read-only systems, `.parallel()` enabled, runs end-to-end and produces the expected state (per Path X, all systems run concurrently — the executor takes mut resources before fan-out and puts them back after).
 4. **Parallel-with-locked-resource test.** A phase with a mut system on `R` and a read-only system that reads `R`, `.parallel()` enabled — the lock still fires and panics with the D14 message regardless of mode.
-5. **Determinism test.** A parallel phase with multiple read-only systems all setting the same `(component, entity)` under `LastWriteWins` — assert the deterministic result holds across N runs (catches accidental order-dependent behavior).
-6. **WASM smoke compile.** Not a runtime test; the CI gate is just that `cargo check --target wasm32-unknown-unknown` (manually verified, not in the normal test loop) compiles. Realistically: a `#[cfg(target_arch = "wasm32")]`-gated assertion that `Phase::parallel()` is a no-op on wasm, exercised when someone builds for wasm.
+5. **Order-independent reducer equivalence test.** A parallel phase with multiple read-only systems all proposing changes to the same `(component, entity)` under an order-independent reducer (e.g. sum or max). Assert serial-mode and parallel-mode end states match, and that the parallel result is stable across N runs.
+6. **Path-X panic-safety test.** A parallel phase with two mut systems on different resources; one of them panics. Assert: the panic propagates out of `Phase::step`, *both* mut resources are present in the world after the unwind (put-back ran for all slots), the phase-scope lock is released, and subsequent `Phase::step` calls work. This is the D16 consistency invariant applied to the Path-X executor.
 7. **`Phase::parallel()` is idempotent.** Calling twice produces the same effect as once. Small property test.
+8. **`Phase::parallel_reduce()` equivalence test.** Same shape as test 2 but with `.parallel_reduce()` instead of `.parallel()`: serial-mode end state equals parallel-reduce-mode end state for the same schedule. Plus a combined-mode test where both `.parallel()` and `.parallel_reduce()` are set and the end state still matches serial.
+9. **`Phase::parallel_reduce()` is idempotent.** Mirrors test 7.
 
-**Recommendation:** new file `tests/it-parallel-systems.rs` for 2–5 + 7. Test 1 is the existing suite continuing to pass; test 6 is a manual / CI concern, not a unit test.
+**Recommendation:** new file `tests/it-parallel-systems.rs` for 2–9. Test 1 is the existing suite continuing to pass.
+
+### D12 — Type-level signal for unordered collections
+
+Constraint 2 makes "no order between proposals or changes" a binding contract. Two API sites lie about this today:
+
+- `System::run(&World) -> Vec<Proposal>` (`src/system.rs:12`)
+- `Reducer<C>::reduce(current: Option<&C>, changes: Vec<ComponentChange<C>>) -> Option<C>` (`src/reducer.rs:14`) — and the existing doc literally says *"given in system order"* (`src/reducer.rs:11`), which Constraint 2 invalidates.
+
+The doc on the reducer must be fixed regardless. The open question is whether the *types* should also carry the signal.
+
+- **Option A — Doc fix only.** Keep `Vec<Proposal>` / `Vec<ComponentChange<C>>`. Update the reducer doc to "in arbitrary order; reducers must be order-independent — see Constraint 2." Aligns with Rust convention — std uses `Vec<(K, V)>` to represent collected `HashMap` entries even though their iteration order is unspecified; no canonical unordered-bag type exists. Zero migration cost.
+- **Option B — Newtype `Proposals` / `Changes<C>`.** Each `Vec` site gets a wrapper type. Exposes `push` / `extend` / `iter` / `into_iter` / `len` / `is_empty`; deliberately *not* `Index`, `sort()`, or `[i]`. `set[0]` becomes a compile error; the speed bump nudges authors toward iterator-based use. Naming: not `Set` (set ≠ multiset — see "Why not `HashSet`" below); `Proposals` matches the framework's existing minimal-plural naming (`Resources`, `Schedule`), `Changes<C>` mirrors on the reducer side.
+- **Option C — `HashSet<Proposal>` / `HashSet<ComponentChange<C>>`.** Considered and rejected.
+
+**Why not `HashSet`** (so future-us doesn't relitigate):
+1. Items aren't `Hash + Eq`. `Proposal::set` and `Proposal::spawn` carry type-erased payloads (`Box<dyn Any>`). `Any` doesn't carry `Hash`/`Eq`. Forcing `Component: Hash + Eq` is a meaningful new tax for no payoff (see #2).
+2. Set semantics drop multiplicity, but the framework needs multiplicity:
+   - Two systems each emitting `Proposal::spawn(bundle)` must produce two entities.
+   - Two systems each emitting `Set(e, +1)` under a `sum` reducer must add 2, not 1.
+   - The framework cannot ask "is your reducer idempotent?" — Constraint 2 requires order-independence, not idempotence.
+
+The contract is *unordered multiset (bag)*, not *set*. `Vec<T>` is the de-facto bag in Rust because std offers no canonical multiset type, and a `HashSet` would actively break the framework's semantics. So the real fork is A vs B.
+
+**Recommendation: B — `Proposals` and `Changes<C>` newtypes.** Consistent with the framework's existing type-discipline philosophy (sealed `EntityId`, closed `Proposal` internals, `ComponentBundle` builder, sealed `ErasedMutSystem`). This feature is the moment that makes the order-independence contract binding; doing the rename now lands the type-level signal alongside the contract, rather than as a second migration later. The newtype is a speed bump rather than a wall — `into_iter().enumerate()` still hands you an order — but it removes the casual `[0]` / `sort()` foot-guns and the names communicate intent.
+
+Cost: bounded. The trait sites + their blanket `Fn` impls in `src/system.rs` and `src/reducer.rs`, plus every system / reducer in the existing tests. No external consumers exist.
+
+**Plan-level details for D12:**
+- New `pub struct Proposals { items: Vec<Proposal> }` in `src/proposal.rs` (next to `Proposal`). API: `Proposals::new()`, `Default`, `push`, `extend<I: IntoIterator<Item = Proposal>>`, `len`, `is_empty`, `iter`, `IntoIterator for Proposals`, `IntoIterator for &Proposals`, `FromIterator<Proposal>`. No `Index`, no `sort`, no `Deref<Target = Vec<_>>`.
+- New `pub struct Changes<C: Component> { items: Vec<ComponentChange<C>> }` in `src/component.rs` (next to `ComponentChange`). Same shape as `Proposals`.
+- `System::run` returns `Proposals`. Blanket impl on `Fn(&World) -> Proposals`. Existing closure systems get a small touch: build a `Proposals` via `Proposals::new()` + `push` / `extend`, or use `FromIterator` via `.collect()`.
+- `Reducer<C>::reduce` takes `Changes<C>`. Blanket impl on matching closures. Doc loses "given in system order" and gains a pointer to Constraint 2.
+- The framework-internal `ErasedChange` / `Vec<ErasedChange>` machinery in `src/erased.rs` is unchanged — the type-erasure layer is an internal detail and the bag shape only matters at the public boundary.
+- Re-export `Proposals` and `Changes` from the prelude alongside `Proposal` and `ComponentChange`.
 
 ## Sequencing notes / risk
 
-Smaller change than features 2 or 4. Most of the safety story is already in place from feature 4:
+Most of the safety story is already in place from feature 4. The new work for this feature:
 
-- New pub(crate) parallel executor in (probably) `src/phase.rs` or a new `src/executor.rs`. The executor wraps `std::thread::scope` and runs a list of read-only `System`s in parallel, returning their `Vec<Vec<Proposal>>` in registration order.
-- New `Phase` field `parallel: bool` (or an enum if we ever want more modes).
-- New `Phase::parallel()` builder method.
-- `Phase::step` branches on `parallel`. Serial path is the existing code; parallel path runs mut systems serially (Path Y) and then fans out read-only systems via the executor.
-- `cfg(target_arch = "wasm32")` makes the parallel path call into the serial path instead.
+- D12 lands the `Proposals` and `Changes<C>` newtypes — two separate commits landed before the parallel executor, so the executor work builds on the renamed types directly.
+- The sealed `ErasedMutSystem` reshape (per D3 / Path X): split `run` into `take_resources` / `run_taken` / `put_back`, update all four arities of `ErasedMutN`. Sealed trait so no consumer impact; the user's closure signature is unchanged. One commit on its own — keeps the executor commit focused.
+- New pub(crate) parallel executor in (probably) `src/phase.rs` or a new `src/executor.rs`. The executor wraps `std::thread::scope` and runs **all** systems — mut and read — concurrently, returning their per-system `Proposals` flattened in registration order (per D4 / D12). For mut systems it walks the slots calling `take_resources` before fan-out and `put_back` after join. A second helper in the same module runs the `by_component` reduce groups through `thread::scope` for `parallel_reduce`.
+- Two new `Phase` fields: `parallel: bool` (systems fan-out) and `parallel_reduce: bool` (reduce loop). Independently set.
+- Two new `Phase` builder methods: `parallel()` and `parallel_reduce()`. Both `#[must_use]`, both default off, both compose.
+- `Phase::step` branches on each flag. The four combinations (neither / systems only / reduce only / both) all valid; the serial branch is the existing code.
 
 **Public API delta:**
-- **New:** `Phase::parallel()`.
-- **Unchanged:** every existing type, trait, and method. System author API unchanged. Read-only system signature unchanged. Mut system signature unchanged. Existing tests pass without edits.
+- **New:** `Phase::parallel()`, `Phase::parallel_reduce()`, `Proposals`, `Changes<C>` (per D12).
+- **Changed:** `System::run` returns `Proposals` instead of `Vec<Proposal>`; `Reducer<C>::reduce` takes `Changes<C>` instead of `Vec<ComponentChange<C>>`. Both with blanket `Fn` impls preserved, so closure-style authoring stays the same shape — only the inner builder calls change (`Vec::new` → `Proposals::new`).
+- **Unchanged:** every other existing type, trait, and method. Read-only system signature *shape* unchanged (`Fn(&World) -> Proposals` instead of `Fn(&World) -> Vec<Proposal>`). Mut system signature unchanged at the user level. Phase / Schedule public API unchanged apart from the two new builders. The sealed `ErasedMutSystem` reshape is an internal-only change.
 
-**Risk:** low. The parallel path is small; the determinism guarantee falls out of preserving per-system buckets in registration order; the lock from feature 4 catches any cross-talk regardless of order. The only nontrivial bit is the `thread::scope` borrow-checker dance (sharing `&World` across threads) which is well-supported by the API.
+**Risk:** moderate. Bigger than Y because of the `ErasedMutSystem` reshape, but bounded: the trait is sealed, four impls, and the public closure surface is unchanged. Correctness rests on (a) the order-independence contract for reducers (Constraint 2), (b) D4's disjoint-mut-resources guarantee, (c) the take/put-back consistency invariant. The `thread::scope` borrow-checker dance is well-supported. `parallel_reduce` reuses the same machinery — adds a small parallel loop in the reduce step, no new safety story. The D12 rename is bounded — limited test-file touches, no external consumers.
 
 **Plan-level details (tracked here so `plan.md` doesn't miss them):**
-- `Phase::parallel()` is `#[must_use]` like its siblings.
-- `Phase::parallel()`'s doc covers: opt-in nature, the wasm no-op, the determinism guarantee, and the Path-Y serialization of mut systems (with a forward-compat note that the framework may parallelize mut systems in the future per D5 — "do not depend on the relative order between mut and read systems in a parallel phase").
-- `Phase::step`'s `# Consistency` section gets one extra line: the lock from feature 4 still fires in parallel mode; the consistency invariant (resources restored on panic, lock released) still holds. `catch_unwind` happens around each parallel task's `s.spawn` body so a panic in one task doesn't poison the scope, and the first such panic is re-raised after the scope joins.
+- `Phase::parallel()` and `Phase::parallel_reduce()` are both `#[must_use]` like their siblings.
+- `Phase::parallel()`'s doc covers: opt-in nature, the order-independence requirement on reducers (Constraint 2, with a pointer to it), and the fact that *all* systems — mut and read alike — run concurrently under Path X. No order between systems is guaranteed.
+- `Phase::parallel_reduce()`'s doc covers: opt-in nature, the cost cliff (small reducers/few groups will regress; large reducer counts win), the orthogonality to `parallel()` (use either, both, or neither), and the no-shared-state guarantee that makes it safe.
+- `Phase::step`'s `# Consistency` section gets one extra paragraph for parallel mode: take/put-back happens around the `thread::scope` block for systems; `catch_unwind` wraps each spawn body in both the systems scope and the reduce scope so a panic in one task doesn't poison the scope; put-back runs unconditionally for every slot before any panic is re-raised; the phase-scope lock (D14) is released on unwind exactly as in feature 4. The D16 consistency invariant holds end-to-end.
+- The `ErasedMutSystem` reshape preserves the existing panic-safety story: the slot's `Option<R>` (or its Path-X equivalent — a `Box<dyn Any + Send>` wrapping the resources) retains whatever value the user's closure had at the panic point, and `put_back` returns it to the world.
 
 ## What `plan.md` will contain
 
 Assuming recommendations stand, `plan.md` lays out:
 
-1. **Parallel executor + Phase field + setter.** Add a pub(crate) module (or inline function in `phase.rs`) that does the `thread::scope` fan-out for a slice of `Arc<dyn System>`. Add `parallel: bool` to `Phase` and the `Phase::parallel()` builder. Setter compiles on all targets; the executor body is `cfg`-gated to fall back to a serial iter on wasm.
-2. **Phase::step branching.** In the entry-iteration loop, branch on `parallel`: serial path unchanged; parallel path runs the `PhaseEntry::Mut` entries first (sequentially, exactly as today), then collects the `PhaseEntry::Read` systems into a slice and dispatches to the parallel executor. Each parallel task is wrapped in `catch_unwind`; the first error is re-raised after the scope joins so the existing D16 consistency invariant continues to hold.
-3. **Tests.** New `tests/it-parallel-systems.rs` covering D11's tests 2–5 + 7.
-4. **Doc pass.** Documentation for `Phase::parallel()` per the plan-level details above. Extend `Phase::step`'s doc with one sentence on parallel mode.
+1. **D12 — `Proposals` newtype + `System` migration.** Add `pub struct Proposals` in `src/proposal.rs` per the D12 plan-level details. Update `System::run`'s return type and its blanket `Fn` impl to use `Proposals`. Migrate every system in the existing test suite to construct `Proposals` instead of `Vec<Proposal>`. Re-export from prelude. One commit; ends green.
+2. **D12 — `Changes<C>` newtype + `Reducer` migration.** Add `pub struct Changes<C>` in `src/component.rs`. Update `Reducer::reduce`'s parameter and its blanket impl to take `Changes<C>`. Update the doc to drop "given in system order" and point at the order-independence requirement. Migrate every reducer in the existing test suite. Re-export from prelude. One commit; ends green.
+3. **D3 — `ErasedMutSystem` reshape for Path X.** Split the sealed `ErasedMutSystem::run` into `take_resources` / `run_taken` / `put_back`. Update all four `ErasedMutN` arities to implement the new methods over a `Box<dyn Any + Send>` slot. `Phase::step` still calls a single helper sequentially per mut system (take + run_taken + put_back) so behavior is unchanged in serial mode — the new methods are wired in but no parallelism yet. One commit; ends green.
+4. **Parallel executor + Phase fields + setters.** Add a pub(crate) module (or inline function in `phase.rs`) that exposes two helpers: a systems-fan-out (`thread::scope` over `Arc<dyn System>` + take/put-back for mut systems) and a reduce-fan-out (`thread::scope` over the collected `by_component` groups). Add `parallel: bool` and `parallel_reduce: bool` to `Phase` and the `Phase::parallel()` / `Phase::parallel_reduce()` builders. Helpers not yet wired into `Phase::step`. One commit.
+5. **Phase::step branching.** In the entry-iteration loop and the reduce step, branch on each flag. Systems branch (per `parallel`): serial path unchanged; parallel path takes all mut resources, dispatches mut + read concurrently, puts mut resources back after join. Reduce branch (per `parallel_reduce`): serial path unchanged; parallel path collects `by_component` into a slice and dispatches into the reduce-fan-out helper. Each parallel task is wrapped in `catch_unwind`; put-back runs for every slot before any panic is re-raised so the D16 consistency invariant continues to hold. One commit.
+6. **Tests.** New `tests/it-parallel-systems.rs` covering D11's tests 2–9. One commit.
+7. **Doc pass.** Documentation for `Phase::parallel()` and `Phase::parallel_reduce()` per the plan-level details above. Extend `Phase::step`'s doc with the new parallel-mode consistency paragraph. One commit.
 
 Each step ends green under `cargo test`, `cargo clippy --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, and `cargo fmt --check`.
