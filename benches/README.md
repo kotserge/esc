@@ -65,10 +65,12 @@ build. It's a manual pre-commit step for changes likely to affect performance.
 
 ## What each bench measures
 
-| Bench                 | What it measures                                                                |
-|-----------------------|---------------------------------------------------------------------------------|
-| `phase_step_baseline` | One read-only system + LWW reducer, no parallelism. Baseline cost of one tick. |
-| `systems_fan_out`     | Serial vs `.parallel()` at varying system counts (M). Parallel break-even.     |
-| `reduce_fan_out`      | Serial vs `.parallel_reduce()` with a heavy custom reducer. Reduce cliff.      |
-| `lifecycle_overhead`  | Tracked vs untracked component. Per-tick cost of `World::track::<C>()`.        |
-| `conway_end_to_end`   | One Conway tick on a 100×100 grid. Integration check.                          |
+| Bench                          | What it measures                                                                |
+|--------------------------------|---------------------------------------------------------------------------------|
+| `phase_step_baseline`          | One read-only system + LWW reducer, no parallelism. Baseline cost of one tick. |
+| `systems_fan_out`              | Serial vs `.parallel()` at varying system counts (M). Parallel break-even.     |
+| `reduce_fan_out`               | Serial vs `.parallel_reduce()` with a heavy custom reducer. Reduce cliff.      |
+| `lifecycle_overhead`           | Tracked vs untracked component. Per-tick cost of `World::track::<C>()`.        |
+| `conway_end_to_end`            | One Conway tick on a 100×100 grid. Integration check.                          |
+| `spawn_despawn_churn`          | Despawn cost as a function of entity count × tracked-type count.               |
+| `proposal_allocation_density`  | Per-proposal cost across component sizes. Tests boxing-dominates hypothesis.   |

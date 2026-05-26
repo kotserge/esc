@@ -95,6 +95,15 @@ impl Phase {
     /// gives no order guarantee between systems; reducers must be order-independent
     /// (see [`Reducer`](crate::Reducer)). Idempotent — calling twice has the same
     /// effect as once. Composes with [`parallel_reduce`](Self::parallel_reduce).
+    ///
+    /// # When this helps vs hurts
+    ///
+    /// Rayon's pool amortizes thread cost across calls, but the per-call pool dispatch
+    /// (queue insert + steal + result collect) still has a residual overhead. For very
+    /// light per-system workloads (microseconds per system), serial typically wins by
+    /// single-digit to ~30 %; see `benches/systems_fan_out.rs`. The break-even shifts in
+    /// the parallel direction as per-system work grows. Profile before opting in for
+    /// tiny phases.
     #[must_use]
     pub fn parallel(mut self) -> Self {
         self.parallel = true;
@@ -104,10 +113,18 @@ impl Phase {
     /// Enables concurrent execution of this phase's reducer fan-out.
     ///
     /// Defaults to off. When set, each `(component, entity)` reduction group runs on its
-    /// own task inside `Phase::step`. Useful when reducers are heavy or the world has
-    /// many entities; can regress small worlds with cheap reducers (the thread-spawn
-    /// overhead exceeds the per-group work). Orthogonal to [`parallel`](Self::parallel) —
-    /// use either, both, or neither. Idempotent.
+    /// own task inside `Phase::step`. Orthogonal to [`parallel`](Self::parallel) — use
+    /// either, both, or neither. Idempotent.
+    ///
+    /// # When this helps vs hurts
+    ///
+    /// The pool dispatch cost has to be amortized against per-group reducer work. With
+    /// cheap reducers (e.g. `LastWriteWins` or single-arithmetic-op closures), serial
+    /// reduce typically wins because the per-group work is dominated by pool overhead;
+    /// see `benches/reduce_fan_out.rs`. `parallel_reduce` starts paying for itself
+    /// somewhere around hundreds of microseconds of per-group reducer work, or once the
+    /// group count is large enough that the parallel dispatch can keep all cores busy.
+    /// Profile before opting in.
     #[must_use]
     pub fn parallel_reduce(mut self) -> Self {
         self.parallel_reduce = true;
