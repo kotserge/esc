@@ -222,6 +222,18 @@ impl Phase {
     /// are dropped. Under [`parallel_reduce`](Self::parallel_reduce) the same
     /// first-panic-wins semantics apply to the reduce fan-out; no extra cleanup is
     /// needed because groups don't hold resources.
+    ///
+    /// # Lifecycle events
+    /// For component types registered via [`World::track`](crate::World::track), the
+    /// apply pass writes transitions into the world's pending event buffer: `added` on
+    /// `(None -> Some)`, `changed` on `(Some -> Some)`, `removed` on `(Some -> None)`,
+    /// plus entity-level `spawned` / `despawned` for proposal-driven entity changes.
+    /// Writes go to `pending` and become visible via the bare lifecycle reads only after
+    /// the next [`World::flush_events`](crate::World::flush_events) (called automatically
+    /// by [`Schedule::step`](crate::Schedule::step)); the [`pending()`](crate::World::pending)
+    /// reads expose them within the same tick. Direct out-of-`Phase::step` mutations on
+    /// [`World`] (e.g. [`World::spawn`](crate::World::spawn) called between phases) are
+    /// silent — events describe the proposal pipeline's output only.
     pub fn step(&self, world: &mut World) {
         if self.entries.is_empty() {
             return;

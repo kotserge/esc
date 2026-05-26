@@ -86,11 +86,38 @@ impl World {
     ///
     /// After calling this, [`Phase::step`](crate::Phase::step) records `added` / `changed`
     /// / `removed` transitions for `C` into the world's change log. The corresponding read
-    /// methods on `World` and `Query` then return non-panicking iterators; reads on a type
-    /// that has not been tracked panic. Tracking is idempotent — calling twice for the
-    /// same type is a no-op.
+    /// methods on `World` and [`Query`](crate::Query) — [`Self::removed`], [`Query::added`],
+    /// [`Query::changed`] (and their [`Self::pending`] siblings) — then return non-panicking
+    /// iterators; reads on a type that has not been tracked panic. Tracking is idempotent —
+    /// calling twice for the same type is a no-op.
     ///
-    /// Entity-level spawn and despawn events are always tracked and require no opt-in.
+    /// Entity-level [`Self::spawned`] / [`Self::despawned`] events are always tracked and
+    /// require no opt-in.
+    ///
+    /// ```
+    /// use esc::prelude::*;
+    ///
+    /// #[derive(Debug)]
+    /// struct Position(i32, i32);
+    ///
+    /// fn lww(_c: Option<&Position>, changes: Changes<Position>) -> Option<Position> {
+    ///     let mut next = None;
+    ///     for ch in changes {
+    ///         if let ComponentChange::Set(p) = ch { next = Some(p); }
+    ///     }
+    ///     next
+    /// }
+    ///
+    /// let mut world = World::new().with_tracked::<Position>();
+    /// let e = world.spawn(ComponentBundle::new());
+    /// let set = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
+    /// let schedule = Schedule::new()
+    ///     .with_phase(Phase::new("p").with_reducer(lww).with_system(set));
+    /// schedule.step(&mut world); // tick 1 writes
+    /// schedule.step(&mut world); // tick 2 publishes tick 1's writes
+    ///
+    /// assert!(world.query().added::<Position>().into_iter().any(|v| v.id() == e));
+    /// ```
     pub fn track<C: Component>(&mut self) {
         self.tracked.insert(TypeId::of::<C>());
     }
@@ -200,7 +227,8 @@ impl World {
     /// Returns an empty iterator when nothing matches. Direct out-of-`Phase::step`
     /// mutations (e.g. [`Self::despawn`] called between phases or during setup) are
     /// silent — events describe the proposal pipeline's output, not arbitrary world
-    /// mutations.
+    /// mutations. For the in-progress current-tick view see
+    /// [`Self::pending`]`().removed::<C>()`.
     ///
     /// # Panics
     /// Panics if `C` was not registered via [`Self::track`].
@@ -217,13 +245,15 @@ impl World {
 
     /// Iterates the ids of entities removed entirely in the previous tick via a
     /// `Despawn` proposal. Direct out-of-`Phase::step` `world.despawn(...)` calls are
-    /// silent.
+    /// silent. For the in-progress current-tick view see
+    /// [`Self::pending`]`().despawned()`.
     pub fn despawned(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.change_log.published.despawned.iter().copied()
     }
 
     /// Iterates the ids of entities created in the previous tick via a `Spawn` proposal.
-    /// Direct out-of-`Phase::step` `world.spawn(...)` calls are silent.
+    /// Direct out-of-`Phase::step` `world.spawn(...)` calls are silent. For the in-progress
+    /// current-tick view see [`Self::pending`]`().spawned()`.
     pub fn spawned(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.change_log.published.spawned.iter().copied()
     }
