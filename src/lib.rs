@@ -31,7 +31,7 @@ pub use crate::query::{PendingQuery, Query};
 pub use crate::reducer::Reducer;
 pub use crate::resource::Resource;
 pub use crate::schedule::Schedule;
-pub use crate::system::System;
+pub use crate::system::{Conditional, System, SystemExt};
 pub use crate::world::World;
 
 /// Re-exports the full public API for `use esc::prelude::*;`.
@@ -46,6 +46,6 @@ pub mod prelude {
     pub use crate::reducer::Reducer;
     pub use crate::resource::Resource;
     pub use crate::schedule::Schedule;
-    pub use crate::system::System;
+    pub use crate::system::{Conditional, System, SystemExt};
     pub use crate::world::World;
 }

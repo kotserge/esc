@@ -20,3 +20,63 @@ where
         self(world)
     }
 }
+
+/// Extension methods for composing [`System`]s.
+pub trait SystemExt: System + Sized {
+    /// Wraps this system in a predicate gate: the wrapped system runs only when
+    /// `predicate(world)` returns `true`. When the predicate returns `false`, the
+    /// system's body is not called and an empty [`Proposals`] is contributed to the
+    /// phase.
+    ///
+    /// Predicates compose: `system.when(p1).when(p2)` runs the body only if both
+    /// predicates pass. The outer predicate is evaluated first.
+    ///
+    /// ```
+    /// use esc::prelude::*;
+    ///
+    /// struct Paused;
+    ///
+    /// fn physics(_w: &World) -> Proposals {
+    ///     Proposals::new()
+    /// }
+    ///
+    /// let _ = Phase::new("tick")
+    ///     .with_default_strategy(DefaultStrategy::LastWriteWins)
+    ///     .with_system(physics.when(|w| w.resource::<Paused>().is_none()));
+    /// ```
+    fn when<P>(self, predicate: P) -> Conditional<Self, P>
+    where
+        P: Fn(&World) -> bool + Send + Sync,
+    {
+        Conditional {
+            system: self,
+            predicate,
+        }
+    }
+}
+
+impl<S: System + Sized> SystemExt for S {}
+
+/// A [`System`] wrapped in a `Fn(&World) -> bool` predicate. The wrapped system's body
+/// runs only when the predicate returns `true`; otherwise the wrapper contributes an
+/// empty [`Proposals`].
+///
+/// Built via [`SystemExt::when`]; not constructed directly.
+pub struct Conditional<S, P> {
+    system: S,
+    predicate: P,
+}
+
+impl<S, P> System for Conditional<S, P>
+where
+    S: System,
+    P: Fn(&World) -> bool + Send + Sync,
+{
+    fn run(&self, world: &World) -> Proposals {
+        if (self.predicate)(world) {
+            self.system.run(world)
+        } else {
+            Proposals::new()
+        }
+    }
+}
