@@ -28,3 +28,7 @@ harness = false
 [[bench]]
 name = "conway_end_to_end"
 harness = false
+
+[[bench]]
+name = "spawn_despawn_churn"
+harness = false
