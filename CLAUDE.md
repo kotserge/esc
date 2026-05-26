@@ -15,28 +15,30 @@ Rust edition 2024. Production dependency: `rayon` (powers the work-stealing pool
 
 ## Architecture
 
-ESC is an ECS variant whose distinguishing feature is **proposal-based mutation with per-component reducers**. Understanding this flow is the key to working in this repo:
+The project is an ECS variant whose distinguishing feature is **proposal-based mutation with per-component reducers**. (The crate name `esc` is a working title — a typo of "ECS" that stuck; not an acronym.) Understanding this flow is the key to working in this repo:
 
-1. **Systems are read-only.** `System::run(&World) -> Vec<Proposal>` — a system never mutates the world. It inspects it via `world.query()` and emits `Proposal`s, built via the constructors `Proposal::set` / `Proposal::remove` / `Proposal::spawn(bundle)` / `Proposal::despawn`. `Proposal`'s internals are private; users construct and the scheduler matches.
-2. **Schedule collects proposals from all systems**, then buckets `Set`/`Remove` proposals by `(TypeId, EntityId)`.
-3. **Reducers resolve conflicts.** For each `(component_type, entity)` group, the registered `Reducer<C>` collapses the list of `ComponentChange<C>` (plus the current value) into the next value. Reducers must be registered per component type via `Schedule::with_reducer::<C, _>(...)` — `step` panics if a proposal targets a component with no registered reducer.
+1. **Systems are read-only.** `System::run(&World) -> Proposals` — a system never mutates the world. It inspects it via `world.query()` and emits `Proposal`s, built via the constructors `Proposal::set` / `Proposal::remove` / `Proposal::spawn(bundle)` / `Proposal::despawn`. `Proposal`'s internals are private; users construct and the scheduler matches. `Proposals` is an unordered-bag newtype around `Vec<Proposal>`.
+2. **Phase collects proposals from all systems in the phase**, then buckets `Set`/`Remove` proposals by `(TypeId, EntityId)`.
+3. **Reducers resolve conflicts.** For each `(component_type, entity)` group, the registered `Reducer<C>` collapses the `Changes<C>` (an unordered-bag newtype over `ComponentChange<C>`, plus the current value) into the next value. Reducers are registered per component type on the phase via `Phase::with_reducer::<C, _>(...)`. A phase with no registered reducer for a component falls back to its `DefaultStrategy` (e.g. `LastWriteWins`) if one is set; otherwise `Phase::step` panics naming the type. Reducers must be commutative — no order is guaranteed between systems' contributions.
 4. **Mutation is applied sequentially after reduction.** Spawns happen last; despawns are processed before reduction so proposals targeting despawned entities are dropped.
 
-Scheduling is sequential today. `Send + Sync` bounds are kept on `System` / `Component` / `Reducer` so introducing parallelism later is a non-breaking change.
+Phases run sequentially within a `Schedule`. Within a phase, systems run sequentially by default; opt in to concurrent system execution via `Phase::parallel()` and concurrent reducer fan-out via `Phase::parallel_reduce()`. Both flags are off by default, compose orthogonally, and dispatch through `rayon`'s work-stealing pool. `Send + Sync` bounds on `System` / `Component` / `Reducer` make this dispatch safe.
 
 ### Module layout
 
 Modules under `src/` are private; the public surface is the `pub use`s and the `prelude` in `lib.rs`.
 
-- `world.rs` — `World` stores components in a `HashMap<TypeId, HashMap<EntityId, AnyComponent>>` (column-per-component-type). `World::new()` creates an empty world. Arbitrary user-defined data can be attached via `world.insert_resource(resource)` and retrieved with `world.resource::<R>()` — resources are type-erased singletons keyed by `TypeId`, read-only during system execution. The framework itself does not interpret resources; systems do.
-- `query.rs` — `Query` filters by `with::<C>()` / `without::<C>()`. Picks the smallest matching column as the candidate set. Iteration via `IntoIterator` (named `QueryIter`), so both `for view in query` and `query.into_iter().map(...)` work.
-- `system.rs` — `System` trait + blanket impl for `Fn(&World) -> Vec<Proposal>` so plain functions work as systems.
-- `proposal.rs` — `Proposal` is a public newtype around a private `ProposalKind` enum; the only construction path is the `Proposal::set` / `remove` / `spawn` / `despawn` constructors.
-- `reducer.rs` — `Reducer<C>` trait, with a blanket impl for matching closures and `fn`s, so a plain function is a valid reducer. There are no built-in reducers; tests use a `last_write_wins` function.
-- `schedule.rs` — orchestrates the step (`Schedule::step`); systems and reducers are registered with `Schedule::with_system` / `Schedule::with_reducer`.
+- `world.rs` — `World` stores components in a `HashMap<TypeId, HashMap<EntityId, AnyComponent>>` (column-per-component-type). `World::new()` creates an empty world. Arbitrary user-defined data can be attached via `world.insert_resource(resource)` and retrieved with `world.resource::<R>()` — resources are type-erased singletons keyed by `TypeId`. Inside a phase running mutable systems, declared `&mut R` resources are temporarily taken out of the world and any reader of those `R` panics with a phase-scoped lock message. `World::track::<C>()` opts a component type into lifecycle tracking; the bare lifecycle reads (`removed::<C>`, `despawned`, `spawned`) and the namespaced `world.pending().*` reads then expose the previous and in-progress event windows respectively. `World::flush_events()` is the explicit tick boundary; `Schedule::step` calls it automatically.
+- `query.rs` — `Query` filters by `with::<C>()` / `without::<C>()`, plus the lifecycle filters `added::<C>()` / `changed::<C>()` (previous-tick) and their `query().pending().*` siblings (in-progress this tick). Picks the smallest matching column as the candidate set. Iteration via `IntoIterator` (named `QueryIter`), so both `for view in query` and `query.into_iter().map(...)` work.
+- `system.rs` — `System` trait + blanket impl for `Fn(&World) -> Proposals` so plain functions work as systems. `SystemExt::when(predicate)` wraps a system in a `Fn(&World) -> bool` gate; the wrapped `Conditional<S, P>` is itself a `System`, so predicates compose via nested `.when()` calls.
+- `proposal.rs` — `Proposal` is a public newtype around a private `ProposalKind` enum; the only construction path is the `Proposal::set` / `remove` / `spawn` / `despawn` constructors. `Proposals` is the unordered-bag newtype systems return (exposes `push` / `extend` / `iter` / `IntoIterator` / `FromIterator`; deliberately no `Index` / `sort` / `Deref`).
+- `reducer.rs` — `Reducer<C>` trait taking `Option<&C>` + `Changes<C>` and returning `Option<C>`. Blanket impl for matching closures and `fn`s, so a plain function is a valid reducer. There are no built-in reducers; tests use a `last_write_wins` function.
+- `phase.rs` — `Phase` is the unit of registration: systems (read-only and mut), reducers, default strategy, and the `.parallel()` / `.parallel_reduce()` opt-in switches all attach to a phase via `with_*` builders. `Phase::step` runs one full collect → reduce → apply cycle. Two `pub(crate)` helpers (`run_systems_parallel`, `run_reduce_parallel`) dispatch through rayon when the corresponding flag is set.
+- `schedule.rs` — `Schedule` is an ordered list of phases. `Schedule::step` calls `world.flush_events()` first, then runs each phase's `Phase::step` in registration order.
 - `resource.rs` — `Resource` trait (blanket impl for `Any + Send + Sync`) and `Resources` storage struct. Resources are world-level singletons keyed by `TypeId`.
-- `erased.rs` — private module owning the type-erasure machinery: `AnyComponent`, `AnyResource`, `Erased<C, R>`, `ErasedReducer`, `ErasedChange`.
-- `entity.rs`, `component.rs` — `EntityId` (opaque token, inner `u64` is `pub(crate)`); a blanket `Component` impl for any `Any + Send + Sync`; the `ComponentChange<C>` enum; and `ComponentBundle`, the builder (`ComponentBundle::new().with(component)`) consumed by `World::spawn` and `Proposal::spawn`.
+- `erased.rs` — type-erasure machinery: `AnyComponent`, `AnyResource`, `Erased<C, R>`, `ErasedReducer`, `ErasedChange`, plus the sealed `ErasedMutSystem` trait (with `take_resources` / `run_taken` / `put_back` split for Path-X parallel mut execution) and the `IntoErasedMutSystem` adapter that lets closures of arity 1–4 register as mut systems.
+- `change_log.rs` — `pub(crate)` `ChangeLog` (double-buffered: `published` for previous-tick reads, `pending` for in-progress writes), `ChangeLogBuffer`, and `ComponentEvents` (the per-type `added` / `changed` / `removed` sets, with `added` and `changed` maintained disjoint). Also exports the public `PendingEvents<'w>` wrapper returned by `World::pending()`.
+- `entity.rs`, `component.rs` — `EntityId` (opaque token, inner `u64` is `pub(crate)`); a blanket `Component` impl for any `Any + Send + Sync`; the `ComponentChange<C>` enum; `Changes<C>` (the unordered-bag newtype for reducers, same shape as `Proposals`); and `ComponentBundle`, the builder (`ComponentBundle::new().with(component)`) consumed by `World::spawn` and `Proposal::spawn`.
 
 ### Usage pattern
 
@@ -56,12 +58,19 @@ Non-trivial work is planned in the open under `docs/`, one folder per task:
 docs/<category>/<N>-<slug>/
 ```
 
-`<category>` is one of `bug`, `feature`, `refactor`, or `test`; `<N>` numbers the task within its category (for example `docs/refactor/1-structure/`).
+`<category>` is one of `bug`, `feature`, `refactor`, `test`, or `migration`; `<N>` numbers the task within its category (for example `docs/refactor/1-structure/`, `docs/migration/1-parallelism-regression/`).
 
-Each task folder holds three Markdown files, written and reviewed in order:
+For the `bug` / `feature` / `refactor` / `test` categories, each task folder holds three Markdown files, written and reviewed in order:
 
 1. **`description.md`** — the task: the problem to solve or the items to address.
 2. **`research.md`** — analysis and open decisions, each with a recommendation. The user reviews and replies inline with `Note:` annotations before planning starts.
-3. **`plan.md`** — concrete, ordered implementation steps derived from the reviewed research. Each step is one commit and ends green under `cargo test`, `cargo clippy --all-targets -- -D warnings`, and `cargo doc` (warnings denied).
+3. **`plan.md`** — concrete, ordered implementation steps derived from the reviewed research. Each step is one commit and ends green under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc` (warnings denied), and `cargo test`.
+
+The `migration` category uses a four-file shape because migrations close out with empirical measurement:
+
+1. **`why.md`** — the observation that motivates the change (typically bench data, a recurring user complaint, or a discovered correctness gap).
+2. **`research.md`** — candidate solutions and the chosen direction.
+3. **`plan.md`** — implementation steps, same convention as above.
+4. **`results.md`** — post-implementation measurements that close the loop on `why.md`.
 
 Implementation follows the approved `plan.md`. When a decision changes after planning, append it to `research.md` and `plan.md` rather than rewriting them — see how `D10`–`D16` and steps 11–17 were added in `docs/refactor/1-structure/`.
