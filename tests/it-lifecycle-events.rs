@@ -712,3 +712,38 @@ fn pending_reads_compose_with_parallel() {
         "phase B should have captured phase A's write"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Late track::<C> retroactively indexes existing entities so subsequent
+// despawns still fire `removed::<C>`. Locks in feature 8 D3.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn track_after_spawn_emits_removed_event_for_existing_entity() {
+    let mut world = World::new();
+    let e = world.spawn(ComponentBundle::new().with(Position(1, 1)));
+
+    // Enable tracking AFTER the entity exists with Position.
+    world.track::<Position>();
+
+    // Flush so the published view starts clean.
+    world.flush_events();
+
+    // Despawn via a proposal-driven schedule step; second step's flush publishes the
+    // first step's events so they're visible via the bare reads.
+    let despawn = move |_w: &World| Proposals::from_iter([Proposal::despawn(e)]);
+    let schedule = Schedule::new().with_phase(
+        Phase::new("p")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(despawn),
+    );
+    schedule.step(&mut world);
+    schedule.step(&mut world);
+
+    let removed: HashSet<EntityId> = world.removed::<Position>().collect();
+    assert!(
+        removed.contains(&e),
+        "late track::<Position> must still fire removed event for an entity that had \
+         Position before tracking was enabled"
+    );
+}
