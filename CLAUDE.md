@@ -58,7 +58,7 @@ Non-trivial work is planned in the open under `docs/`, one folder per task:
 docs/<category>/<N>-<slug>/
 ```
 
-`<category>` is one of `bug`, `feature`, `refactor`, `test`, or `migration`; `<N>` numbers the task within its category (for example `docs/refactor/1-structure/`, `docs/migration/1-parallelism-regression/`).
+`<category>` is one of `bug`, `feature`, `refactor`, `test`, `migration`, or `idea`; `<N>` numbers the task within its category (for example `docs/refactor/1-structure/`, `docs/migration/1-parallelism-regression/`, `docs/idea/1-world-snapshot/`).
 
 For the `bug` / `feature` / `refactor` / `test` categories, each task folder holds three Markdown files, written and reviewed in order:
 
@@ -72,5 +72,7 @@ The `migration` category uses a four-file shape because migrations close out wit
 2. **`research.md`** — candidate solutions and the chosen direction.
 3. **`plan.md`** — implementation steps, same convention as above.
 4. **`results.md`** — post-implementation measurements that close the loop on `why.md`.
+
+The `idea` category holds shelved-but-captured directions: a single `description.md` per folder records the use case, the open design questions, and the reason it's shelved. Promote to `feature/N-<slug>/` (with full research + plan) when a concrete consumer motivates the work; otherwise it just sits in `idea/` as a known-known.
 
 Implementation follows the approved `plan.md`. When a decision changes after planning, append it to `research.md` and `plan.md` rather than rewriting them — see how `D10`–`D16` and steps 11–17 were added in `docs/refactor/1-structure/`.
