@@ -1,7 +1,7 @@
 //! The world — stores entities, their components, and world-level resources.
 
 use crate::{
-    change_log::ChangeLog,
+    change_log::{ChangeLog, PendingEvents},
     component::{Component, ComponentBundle},
     entity::EntityId,
     erased::AnyComponent,
@@ -226,6 +226,17 @@ impl World {
     /// Direct out-of-`Phase::step` `world.spawn(...)` calls are silent.
     pub fn spawned(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.change_log.published.spawned.iter().copied()
+    }
+
+    /// Returns a [`PendingEvents`] view into the current tick's in-progress lifecycle
+    /// event buffer.
+    ///
+    /// Use this for same-tick reactivity (e.g. a maintenance phase that reads writes
+    /// produced by an earlier phase in the same `Schedule::step`). For the cross-tick
+    /// view see [`Self::removed`] / [`Self::despawned`] / [`Self::spawned`] and the
+    /// bare filters on [`Query`](crate::Query).
+    pub fn pending(&self) -> PendingEvents<'_> {
+        PendingEvents::new(self)
     }
 
     /// Inserts `component` on `entity`, returning the previous value if one was present.

@@ -6,7 +6,9 @@
 //! `Query::pending()` reads). [`World::flush_events`](crate::World::flush_events) swaps
 //! them and clears the new `pending` in place.
 
+use crate::component::Component;
 use crate::entity::EntityId;
+use crate::world::{World, assert_tracked};
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 
@@ -61,5 +63,55 @@ impl ChangeLog {
     pub(crate) fn swap_and_clear(&mut self) {
         std::mem::swap(&mut self.published, &mut self.pending);
         self.pending.clear();
+    }
+}
+
+/// A view into the [`World`]'s in-progress (this-tick) lifecycle events.
+///
+/// Obtained from [`World::pending`]. Mirrors the bare reads on `World` (`removed`,
+/// `despawned`, `spawned`), but every method reads from the `pending` buffer instead of
+/// `published` — exposing writes that the current tick's earlier phases have produced
+/// but that have not yet been published.
+///
+/// The two read surfaces are disjoint by construction; a consumer that wants both
+/// reads both APIs and unions client-side.
+pub struct PendingEvents<'w> {
+    world: &'w World,
+}
+
+impl<'w> PendingEvents<'w> {
+    pub(crate) fn new(world: &'w World) -> Self {
+        Self { world }
+    }
+
+    /// Iterates the ids of entities that have lost component `C` so far in the current
+    /// tick. Same semantics as [`World::removed`](World::removed); reads from `pending`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::track`](World::track).
+    pub fn removed<C: Component>(&self) -> impl Iterator<Item = EntityId> + '_ {
+        let type_id = TypeId::of::<C>();
+        assert_tracked::<C>(&self.world.tracked);
+        self.world
+            .change_log
+            .pending
+            .per_component
+            .get(&type_id)
+            .into_iter()
+            .flat_map(|e| e.removed.iter().copied())
+    }
+
+    /// Iterates the ids of entities despawned so far in the current tick via a `Despawn`
+    /// proposal. Same semantics as [`World::despawned`](World::despawned); reads from
+    /// `pending`.
+    pub fn despawned(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.world.change_log.pending.despawned.iter().copied()
+    }
+
+    /// Iterates the ids of entities spawned so far in the current tick via a `Spawn`
+    /// proposal. Same semantics as [`World::spawned`](World::spawned); reads from
+    /// `pending`.
+    pub fn spawned(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.world.change_log.pending.spawned.iter().copied()
     }
 }

@@ -27,11 +27,7 @@ pub struct Query<'w> {
 pub(crate) enum EventFilter {
     PublishedAdded(TypeId),
     PublishedChanged(TypeId),
-    // The two `Pending*` variants get their first call sites in step 5 of
-    // docs/feature/5-lifecycle-events/plan.md (the PendingQuery wrapper).
-    #[allow(dead_code)]
     PendingAdded(TypeId),
-    #[allow(dead_code)]
     PendingChanged(TypeId),
 }
 
@@ -87,6 +83,56 @@ impl<'w> Query<'w> {
         self.event_filters
             .push(EventFilter::PublishedChanged(type_id));
         self
+    }
+
+    /// Switches into the namespaced [`PendingQuery`] surface, whose `added` / `changed`
+    /// filters read from the current tick's in-progress `pending` buffer instead of the
+    /// previous tick's `published` buffer.
+    ///
+    /// Use this for same-tick reactivity. The bare [`Self::added`] / [`Self::changed`]
+    /// filters remain bound to `published`; the two windows are disjoint.
+    #[must_use]
+    pub fn pending(self) -> PendingQuery<'w> {
+        PendingQuery { query: self }
+    }
+}
+
+/// Namespaced sibling of the bare [`Query::added`] / [`Query::changed`] filters that
+/// intersects against the current tick's in-progress `pending` buffer.
+///
+/// Obtained from [`Query::pending`]. Each method returns the underlying [`Query`] so
+/// further chaining (or `into_iter()`) is unchanged.
+pub struct PendingQuery<'w> {
+    query: Query<'w>,
+}
+
+impl<'w> PendingQuery<'w> {
+    /// See [`Query::added`]; intersects against `pending` instead of `published`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::track`](crate::World::track).
+    #[must_use]
+    pub fn added<C: Component>(mut self) -> Query<'w> {
+        let type_id = TypeId::of::<C>();
+        assert_tracked::<C>(&self.query.world.tracked);
+        self.query
+            .event_filters
+            .push(EventFilter::PendingAdded(type_id));
+        self.query
+    }
+
+    /// See [`Query::changed`]; intersects against `pending` instead of `published`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::track`](crate::World::track).
+    #[must_use]
+    pub fn changed<C: Component>(mut self) -> Query<'w> {
+        let type_id = TypeId::of::<C>();
+        assert_tracked::<C>(&self.query.world.tracked);
+        self.query
+            .event_filters
+            .push(EventFilter::PendingChanged(type_id));
+        self.query
     }
 }
 
