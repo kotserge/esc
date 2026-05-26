@@ -33,6 +33,7 @@ pub struct World {
     pub(crate) locked: Option<LockedResources>,
     pub(crate) change_log: ChangeLog,
     pub(crate) tracked: HashSet<TypeId>,
+    pub(crate) entity_tracked_types: HashMap<EntityId, Vec<TypeId>>,
 }
 
 impl World {
@@ -420,6 +421,52 @@ impl World {
                     .insert(entity);
             }
         }
+    }
+
+    /// Adds `type_id` to `entity`'s tracked-type list if `type_id` is currently tracked
+    /// and not already present (dedupe per feature 8 D2). No-op for untracked types.
+    /// Used by the despawn fast-path to enumerate which tracked types an entity had
+    /// without iterating every column.
+    #[allow(dead_code)] // wired up in step 2 of feature 8
+    pub(crate) fn record_tracked_membership_add(&mut self, type_id: TypeId, entity: EntityId) {
+        if !self.tracked.contains(&type_id) {
+            return;
+        }
+        let types = self.entity_tracked_types.entry(entity).or_default();
+        if !types.contains(&type_id) {
+            types.push(type_id);
+        }
+    }
+
+    /// Removes `type_id` from `entity`'s tracked-type list. No-op for untracked types or
+    /// when the entry doesn't exist. Drops the entity's entry entirely when its list
+    /// goes empty to keep the map proportional to "entities with tracking", not
+    /// "entities that ever had tracking."
+    #[allow(dead_code)] // wired up in step 2 of feature 8
+    pub(crate) fn record_tracked_membership_remove(&mut self, type_id: TypeId, entity: EntityId) {
+        if !self.tracked.contains(&type_id) {
+            return;
+        }
+        if let Some(types) = self.entity_tracked_types.get_mut(&entity)
+            && let Some(pos) = types.iter().position(|&t| t == type_id)
+        {
+            types.swap_remove(pos);
+            if types.is_empty() {
+                self.entity_tracked_types.remove(&entity);
+            }
+        }
+    }
+
+    /// Drops the entity's entry from the index and returns the list of tracked types it
+    /// had (or `None` if it had none). Used by both `record_despawn_events` and
+    /// `World::despawn` — the second caller passes through the returned value and
+    /// discards it.
+    #[allow(dead_code)] // wired up in step 2 of feature 8
+    pub(crate) fn record_tracked_membership_drop_entity(
+        &mut self,
+        entity: EntityId,
+    ) -> Option<Vec<TypeId>> {
+        self.entity_tracked_types.remove(&entity)
     }
 
     fn allocate_id(&mut self) -> EntityId {
