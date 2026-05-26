@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Docs: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`
 - Format: `cargo fmt`
 
-Rust edition 2024, no external dependencies.
+Rust edition 2024. Production dependency: `rayon` (powers the work-stealing pool behind `Phase::parallel()` / `Phase::parallel_reduce()`; see `docs/migration/1-parallelism-regression/` for why it was adopted). Dev dependency: `criterion` (benchmark harness; see `benches/README.md`).
 
 ## Architecture
 

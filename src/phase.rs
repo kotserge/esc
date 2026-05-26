@@ -91,10 +91,10 @@ impl Phase {
     /// Enables concurrent execution of this phase's systems.
     ///
     /// Defaults to off. When set, the phase's systems — mut and read alike — run
-    /// concurrently inside `Phase::step` via `std::thread::scope`. The framework gives
-    /// no order guarantee between systems; reducers must be order-independent (see
-    /// [`Reducer`](crate::Reducer)). Idempotent — calling twice has the same effect as
-    /// once. Composes with [`parallel_reduce`](Self::parallel_reduce).
+    /// concurrently inside `Phase::step` via rayon's work-stealing pool. The framework
+    /// gives no order guarantee between systems; reducers must be order-independent
+    /// (see [`Reducer`](crate::Reducer)). Idempotent — calling twice has the same
+    /// effect as once. Composes with [`parallel_reduce`](Self::parallel_reduce).
     #[must_use]
     pub fn parallel(mut self) -> Self {
         self.parallel = true;
@@ -195,10 +195,10 @@ impl Phase {
     /// the phase has no entries.
     ///
     /// When [`parallel`](Self::parallel) is set, all systems — mut and read alike — run
-    /// concurrently via `std::thread::scope`; the framework gives no order guarantee
-    /// between them. When [`parallel_reduce`](Self::parallel_reduce) is set, each
-    /// reduction group runs on its own task. Both default off; either may be set
-    /// independently of the other.
+    /// concurrently via rayon's work-stealing pool; the framework gives no order
+    /// guarantee between them. When [`parallel_reduce`](Self::parallel_reduce) is set,
+    /// each reduction group runs on its own rayon task. Both default off; either may
+    /// be set independently of the other.
     ///
     /// # Panics
     /// - Panics if a `Set` or `Remove` proposal targets a component type with no
