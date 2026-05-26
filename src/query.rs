@@ -1,6 +1,11 @@
 //! Querying the world for entities that match a set of component filters.
 
-use crate::{component::Component, entity::EntityId, world::World};
+use crate::{
+    change_log::ChangeLogBuffer,
+    component::Component,
+    entity::EntityId,
+    world::{World, assert_tracked},
+};
 use std::any::TypeId;
 
 /// A filter over the entities in a [`World`].
@@ -9,9 +14,25 @@ use std::any::TypeId;
 /// [`with`](Query::with) and [`without`](Query::without), then iterate it to get one
 /// `EntityView` per matching entity.
 pub struct Query<'w> {
-    world: &'w World,
+    pub(crate) world: &'w World,
     with: Vec<TypeId>,
     without: Vec<TypeId>,
+    pub(crate) event_filters: Vec<EventFilter>,
+}
+
+/// One lifecycle-event filter on a [`Query`]. Tagged with the source buffer (published vs
+/// pending) and the event kind (added vs changed) — the same `QueryIter` code path
+/// intersects against either buffer.
+#[derive(Clone, Copy)]
+pub(crate) enum EventFilter {
+    PublishedAdded(TypeId),
+    PublishedChanged(TypeId),
+    // The two `Pending*` variants get their first call sites in step 5 of
+    // docs/feature/5-lifecycle-events/plan.md (the PendingQuery wrapper).
+    #[allow(dead_code)]
+    PendingAdded(TypeId),
+    #[allow(dead_code)]
+    PendingChanged(TypeId),
 }
 
 impl<'w> Query<'w> {
@@ -20,6 +41,7 @@ impl<'w> Query<'w> {
             world,
             with: Vec::new(),
             without: Vec::new(),
+            event_filters: Vec::new(),
         }
     }
 
@@ -36,6 +58,36 @@ impl<'w> Query<'w> {
         self.without.push(TypeId::of::<C>());
         self
     }
+
+    /// Narrows the query to entities where component `C` first appeared in the previous
+    /// tick (the `(None -> Some)` transition). Disjoint from [`changed`](Self::changed) —
+    /// an entity that just got `C` this tick appears here, *not* in `changed`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::track`](crate::World::track).
+    #[must_use]
+    pub fn added<C: Component>(mut self) -> Self {
+        let type_id = TypeId::of::<C>();
+        assert_tracked::<C>(&self.world.tracked);
+        self.event_filters
+            .push(EventFilter::PublishedAdded(type_id));
+        self
+    }
+
+    /// Narrows the query to entities whose component `C` was modified in the previous tick
+    /// (the `(Some -> Some)` transition). Disjoint from [`added`](Self::added) — an entity
+    /// that just got `C` does not appear here.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::track`](crate::World::track).
+    #[must_use]
+    pub fn changed<C: Component>(mut self) -> Self {
+        let type_id = TypeId::of::<C>();
+        assert_tracked::<C>(&self.world.tracked);
+        self.event_filters
+            .push(EventFilter::PublishedChanged(type_id));
+        self
+    }
 }
 
 impl<'w> IntoIterator for Query<'w> {
@@ -46,6 +98,7 @@ impl<'w> IntoIterator for Query<'w> {
             world,
             with,
             without,
+            event_filters,
         } = self;
 
         let candidates: Box<dyn Iterator<Item = EntityId> + 'w> = if with.is_empty() {
@@ -65,6 +118,7 @@ impl<'w> IntoIterator for Query<'w> {
             world,
             with,
             without,
+            event_filters,
             candidates,
         }
     }
@@ -75,6 +129,7 @@ pub struct QueryIter<'w> {
     world: &'w World,
     with: Vec<TypeId>,
     without: Vec<TypeId>,
+    event_filters: Vec<EventFilter>,
     candidates: Box<dyn Iterator<Item = EntityId> + 'w>,
 }
 
@@ -93,7 +148,11 @@ impl<'w> Iterator for QueryIter<'w> {
                     .column(type_id)
                     .is_none_or(|column| !column.contains_key(&entity))
             });
-            if has_all && has_none {
+            let passes_events = self
+                .event_filters
+                .iter()
+                .all(|filter| event_filter_matches(self.world, *filter, entity));
+            if has_all && has_none && passes_events {
                 return Some(EntityView {
                     id: entity,
                     world: self.world,
@@ -102,6 +161,37 @@ impl<'w> Iterator for QueryIter<'w> {
         }
         None
     }
+}
+
+fn event_filter_matches(world: &World, filter: EventFilter, entity: EntityId) -> bool {
+    let (buffer, type_id, kind) = match filter {
+        EventFilter::PublishedAdded(t) => (&world.change_log.published, t, EventKind::Added),
+        EventFilter::PublishedChanged(t) => (&world.change_log.published, t, EventKind::Changed),
+        EventFilter::PendingAdded(t) => (&world.change_log.pending, t, EventKind::Added),
+        EventFilter::PendingChanged(t) => (&world.change_log.pending, t, EventKind::Changed),
+    };
+    buffer_contains(buffer, type_id, kind, entity)
+}
+
+fn buffer_contains(
+    buffer: &ChangeLogBuffer,
+    type_id: TypeId,
+    kind: EventKind,
+    entity: EntityId,
+) -> bool {
+    buffer
+        .per_component
+        .get(&type_id)
+        .is_some_and(|events| match kind {
+            EventKind::Added => events.added.contains(&entity),
+            EventKind::Changed => events.changed.contains(&entity),
+        })
+}
+
+#[derive(Clone, Copy)]
+enum EventKind {
+    Added,
+    Changed,
 }
 
 /// A read-only handle to one matched entity, valid for the duration of iteration.

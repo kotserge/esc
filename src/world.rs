@@ -194,6 +194,40 @@ impl World {
         self.entities.iter().copied()
     }
 
+    /// Iterates the ids of entities that lost component `C` in the previous tick —
+    /// either via a `Remove` proposal or via despawn of an entity that had `C`.
+    ///
+    /// Returns an empty iterator when nothing matches. Direct out-of-`Phase::step`
+    /// mutations (e.g. [`Self::despawn`] called between phases or during setup) are
+    /// silent — events describe the proposal pipeline's output, not arbitrary world
+    /// mutations.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`Self::track`].
+    pub fn removed<C: Component>(&self) -> impl Iterator<Item = EntityId> + '_ {
+        let type_id = TypeId::of::<C>();
+        assert_tracked::<C>(&self.tracked);
+        self.change_log
+            .published
+            .per_component
+            .get(&type_id)
+            .into_iter()
+            .flat_map(|e| e.removed.iter().copied())
+    }
+
+    /// Iterates the ids of entities removed entirely in the previous tick via a
+    /// `Despawn` proposal. Direct out-of-`Phase::step` `world.despawn(...)` calls are
+    /// silent.
+    pub fn despawned(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.change_log.published.despawned.iter().copied()
+    }
+
+    /// Iterates the ids of entities created in the previous tick via a `Spawn` proposal.
+    /// Direct out-of-`Phase::step` `world.spawn(...)` calls are silent.
+    pub fn spawned(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.change_log.published.spawned.iter().copied()
+    }
+
     /// Inserts `component` on `entity`, returning the previous value if one was present.
     pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
         let type_id = TypeId::of::<C>();
@@ -352,5 +386,16 @@ impl World {
         self.next_id += 1;
         self.entities.insert(entity);
         entity
+    }
+}
+
+/// Panics with a uniform message if `C` is not in `tracked`. Shared by the bare
+/// `World` / `Query` reads and the pending-side reads.
+pub(crate) fn assert_tracked<C: Component>(tracked: &HashSet<TypeId>) {
+    if !tracked.contains(&TypeId::of::<C>()) {
+        panic!(
+            "lifecycle event read on `{name}` requires World::track::<{name}>() first",
+            name = std::any::type_name::<C>(),
+        );
     }
 }
