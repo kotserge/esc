@@ -2,9 +2,9 @@
 
 ## Goal
 
-Give a consumer a way to learn "what changed in the previous step" cheaply enough to drive incremental derived views — spatial indices, per-faction counts, ordered tables. The shape `description.md` prefers (and that this research adopts as the working assumption, see D1) is a query-side filter: `world.query().with::<Microbe>().changed::<Position>()` so the system body iterates only the entities that moved.
+Give a consumer a way to learn "what changed" cheaply enough to drive incremental derived views — spatial indices, per-faction counts, ordered tables. The framework exposes two visibility windows: the previous tick's events (the common case, queried via bare reads like `world.query().with::<Microbe>().changed::<Position>()`) and this tick's in-progress events (queried via the namespaced `world.pending().*` / `query().pending().*` surface for consumers that need same-tick reactivity).
 
-`Phase::step` already computes the information internally — `by_component: HashMap<(TypeId, EntityId), Vec<ErasedChange>>` plus the spawn/despawn batches (`src/phase.rs:264-298`). The feature is about retaining that derived information for one step and exposing it as a read channel.
+`Phase::step` already computes the information internally — `by_component: HashMap<(TypeId, EntityId), Vec<ErasedChange>>` plus the spawn/despawn batches (`src/phase.rs:264-298`). The feature is about retaining that derived information across the tick boundary and exposing it as a read channel.
 
 ## Where description.md is partly stale
 
@@ -24,10 +24,11 @@ From `description.md`, decided and not up for re-negotiation in research:
 - Default strategy and per-type reducer lookup unchanged.
 - Despawn-before-reduce-before-spawn ordering inside `Phase::step` unchanged.
 - Events describe what *did* happen — they are a read channel, not a way to mutate during the same step.
+- Events describe *proposal-pipeline output only*. Direct world mutations outside the apply path (e.g. `world.spawn` / `world.despawn` / `world.insert` / `world.remove` called between phases or during setup) are silent — they don't write to the change log.
 - Consumer pays for what it asks for. Code that doesn't read events pays nothing (modulo a per-type tracking opt-in cost — see D7).
 - Existing systems that don't query events keep working unchanged.
 - No built-in spatial index types (consumers maintain their own).
-- No multi-tick history; one-step visibility only.
+- No multi-tick history; one-tick visibility only.
 
 ## Constraints that drive every decision below
 
@@ -76,9 +77,9 @@ Per `description.md` question 2: spawn/despawn only, or per-component?
 
 - **Per-entity only** (`spawned`, `despawned`): cheap, but misses the bulk of the motivating use case. An entity that gets a `Velocity` added to it mid-sim isn't a spawn event but is exactly the kind of change a velocity index wants to learn about.
 - **Per-component** (`added::<C>`, `changed::<C>`, `removed::<C>`) plus per-entity `spawned` / `despawned`: covers everything.
-- **Bevy's split (`Added<T>` vs `Changed<T>`)**: `Added<T>` fires once when the component first appears on the entity; `Changed<T>` fires on any subsequent modification. ESC's reducer-collapsed model lines up: `(None → Some)` is added; `(Some → Some)` is changed-not-added; both qualify as `changed`. So `added::<C>()` ⊆ `changed::<C>()`. A user wanting "first-time only" uses `added`; a user wanting "anything that touched it" uses `changed`.
+- **Bevy's split (`Added<T>` vs `Changed<T>`)**: `Added<T>` fires once when the component first appears on the entity; `Changed<T>` fires on any subsequent modification. ESC's reducer-collapsed model lines up: `(None → Some)` is added; `(Some → Some)` is changed; the two sets are **disjoint**. An entity that just got `C` this tick appears in `added::<C>()` and *not* in `changed::<C>()` — a consumer maintaining an index iterates both sets to cover all upserts.
 
-**Recommendation: per-component (`added`, `changed`) on the query side + per-component `removed` on the world side, plus per-entity `spawned` / `despawned` on the world side.** `added ⊆ changed`. Five accessors total; each corresponds to one of the five state transitions the framework distinguishes.
+**Recommendation: per-component (`added`, `changed`) on the query side + per-component `removed` on the world side, plus per-entity `spawned` / `despawned` on the world side.** `added` and `changed` are disjoint sets — first-time appearance vs subsequent modification. Five accessors per visibility window (D13 adds five more for `pending`).
 
 ### D3 — What counts as a change
 
@@ -92,18 +93,20 @@ let next = reducer.reduce(current, changes);
 match next { Some(_) => insert, None => remove }
 ```
 
-The four transitions:
+The four transitions, each mapped to exactly one event kind (or none):
 
-- `(None → Some)` — added (and counts as changed)
-- `(Some → Some)` — changed
-- `(Some → None)` — removed
-- `(None → None)` — nothing (no proposal arrived for this pair, or reducer kept it absent)
+- `(None → Some)` — `added` *only* (not `changed`; the two sets are disjoint per D2)
+- `(Some → Some)` — `changed` *only*
+- `(Some → None)` — `removed`
+- `(None → None)` — no event (the reducer was given changes for a component the entity didn't have and returned `None`; e.g. only `Remove` proposals against an absent component)
 
 This split is value-blind: the framework does not compare `Some(old)` vs `Some(new)`. A reducer that re-emits the existing value still fires `changed`. The only way to "suppress" a no-op is for the reducer itself to detect `current == next` and return early — that's user-side.
 
 The alternative is comparing `Some(old)` vs `Some(new)` and only firing `changed` when they differ. That requires `Component: PartialEq` (a real tax — many existing components, like `ComponentBundle` payloads carrying `Vec<u8>` or `Box<dyn Any>`-shaped things, wouldn't satisfy it), and a per-apply equality check on the hot path.
 
-**Recommendation: emit `changed` for every transition where at least one `Set` proposal arrived and the reducer returned `Some`.** No `PartialEq` requirement on `Component`. A reducer that re-emits the existing value still fires `changed`; that's the documented contract — consumers must tolerate spurious changes (they're cheap to handle: re-inserting into a `HashMap` at the same key is a noop on the values, and the worst case is a redundant index update). Users with expensive index updates can guard inside their event handler.
+**Recommendation: emit one event per transition kind, with `added` and `changed` disjoint.** No `PartialEq` requirement on `Component`. A reducer that re-emits the existing value still fires `changed`; that's the documented contract — consumers must tolerate spurious changes (they're cheap to handle: re-inserting into a `HashMap` at the same key is a noop on the values, and the worst case is a redundant index update). Users with expensive index updates can guard inside their event handler.
+
+**Implementation note: pre-apply presence is the discriminant.** Distinguishing `(None → Some)` from `(Some → Some)` requires knowing whether the entity had `C` before apply. The reducer dispatch already reads `current` via `world.raw_get_component`; the event-write site needs the same `Option::is_some()` boolean. Either thread it from `dispatch_reducer` (one extra field on the resolved tuple) or re-check at write time (one HashMap lookup per apply iteration; negligible). Plan picks the cleaner of the two; both produce the same observable behavior.
 
 ### D4 — Lifecycle relative to the step
 
@@ -121,19 +124,16 @@ The remaining choice:
 - **Option A — Double-buffered, swap at `Schedule::step` start.** Two `ChangeLog`s on the world: `published` (read-only, visible to systems) and `pending` (being built this tick, hidden). At the start of every `Schedule::step` the two are swapped and `pending` is cleared. During the tick every `Phase::step`'s apply step appends to `pending`; every system read goes to `published`. Empty `published` set = "no change for this type in the previous tick" — unambiguous. Phases within a tick see *the same* `published` log; the order of phases within a tick is invisible to event reads.
 - **Option B — Same shape but swap at `Phase::step` start.** Each phase has its own published view (the previous phase's pending). Effectively the per-phase replacement model with extra buffering. Has the same silent-clear bug for phases that don't write a tracked type.
 
-A naive read of Option A would say its price is that events from this tick aren't visible to other phases in this tick. D13 removes that price by exposing `pending` through a separate namespaced read API (`world.pending().*`, `query().pending().*`) — same-tick reactivity is opt-in at the call site, and the bare reads stay bound to `published` for consumers that want the consistent "previous tick" snapshot.
-
 Direct `Phase::step` invocations (without a `Schedule`) get no automatic swap — writes accumulate in `pending` and never become visible to the bare reads until someone publishes them. The escape hatch is a public `World::flush_events()` that performs the swap. `Schedule::step` calls it at the start of every step; direct callers manage the boundary themselves.
 
 **Recommendation: Option A — double-buffered per-`Schedule::step` replacement, with `World::flush_events()` as the explicit boundary primitive.**
 
 How it answers the failure modes:
 
-- **"Phase N+2 needs phase N's information"** (within the same tick): both phases read `published`, which holds the *previous* tick's events. The point isn't to expose intra-tick partial state — phases reach the next tick *together*, and the consistent snapshot is what makes that reasoning sound.
+- **"Phase N+2 needs phase N's information"** (within the same tick, via the bare reads): both phases read `published`, which holds the *previous* tick's events. The consistent snapshot makes per-phase reasoning sound — every phase in tick N sees the same event set regardless of where it sits in the phase order.
+- **"Phase N+2 needs phase N's information from *this* tick"**: D13's `pending()` accessor exposes the in-progress buffer. Same-tick reactivity is opt-in at the call site; consumers who don't want it stay on the bare reads.
 - **"No change occurred for component C"**: `published.per_component[C].changed.is_empty()` (or no entry at all if C wasn't written last tick). Unambiguous.
 - **"Run a phase directly without a schedule"**: writes pile up in `pending` until the user calls `world.flush_events()`. Documented contract.
-
-**Intra-step visibility is also exposed (see D13 for the API).** The `pending` buffer is read directly via a separate, namespaced read surface (`world.pending().removed::<C>()`, `query().pending().changed::<C>()`, etc.) so a maintenance phase can react to *this tick's* writes without waiting a tick. The bare read surface (`world.removed::<C>()`, `query().changed::<C>()`) stays bound to `published` — the previous tick's events. Two windows, two API surfaces, no overlap in semantics. Together these eliminate the apparent "price" of Option A — `pending` lets consumers reach in for same-tick reactivity when they need it, while `published` keeps the consistent cross-tick snapshot for the common case.
 
 ### D5 — Buffering and consumption
 
@@ -150,7 +150,7 @@ Per-tick visibility (per D4): if your system doesn't read events in tick N+1, yo
 `description.md` question 6: per-(component, entity) generation counter compared against a per-system last-run marker, or explicit per-component event lists?
 
 - **Generation counters** make sense when the visibility window is "since the last time *this system* ran" (Bevy semantics). They impose a per-`(TypeId, EntityId)` counter on every component slot and a per-system marker store.
-- **Event lists** make sense when the visibility window is "this step's deltas" (the model we picked in D5). They impose `HashSet<EntityId>` storage per tracked component type, populated during apply, cleared at the next `Phase::step`.
+- **Event lists** make sense when the visibility window is "this tick's deltas" (the model we picked in D5). They impose `HashSet<EntityId>` storage per tracked component type, populated during apply, swapped/cleared at the next `World::flush_events()` (called automatically by `Schedule::step`).
 
 Per D5 we've ruled out the asymmetry counters are designed for, so counters carry cost without benefit here.
 
@@ -158,19 +158,31 @@ Per D5 we've ruled out the asymmetry counters are designed for, so counters carr
 
 ```rust
 struct ComponentEvents {
-    added: HashSet<EntityId>,
-    changed: HashSet<EntityId>,
-    removed: HashSet<EntityId>,
+    added: HashSet<EntityId>,   // (None → Some) transitions
+    changed: HashSet<EntityId>, // (Some → Some) transitions; disjoint from added
+    removed: HashSet<EntityId>, // (Some → None) transitions
 }
 
-struct ChangeLog {
+struct ChangeLogBuffer {
     spawned: HashSet<EntityId>,
     despawned: HashSet<EntityId>,
     per_component: HashMap<TypeId, ComponentEvents>,
 }
+
+struct ChangeLog {
+    published: ChangeLogBuffer, // visible via bare reads (D1)
+    pending: ChangeLogBuffer,   // visible via pending() reads (D13); being built this tick
+}
 ```
 
-`per_component` only carries entries for tracked types (D7). The added/changed/removed split per type is what backs `Query::added`, `Query::changed`, `World::removed`. `added ⊆ changed` is maintained at write time (any added entity is also pushed into `changed`); the query-side filters just look up the right set.
+`per_component` only carries entries for tracked types (D7); spawn/despawn sets exist unconditionally. `added` and `changed` are disjoint per D2/D3 — the write site picks one set based on the pre-apply presence of the component.
+
+**Implementation notes for the write side** (called out so the plan doesn't rediscover them):
+
+- **Apply's reduction step** distinguishes `(None → Some)` from `(Some → Some)` via the pre-apply `Option::is_some()` check on `world.raw_get_component`. Per-transition writes go into `added` *or* `changed`, never both. `(Some → None)` writes to `removed`. `(None → None)` writes nothing.
+- **Spawn proposals** create an entity with components C₁..Cₙ. For each tracked Cᵢ in the bundle, write `entity` into `pending.per_component[Cᵢ].added`. The bundle's `parts: Vec<(TypeId, AnyComponent)>` is `pub(crate)`, so `Phase::step` can read the TypeIds before passing the bundle to `world.spawn`. Also write `entity` into `pending.spawned`.
+- **Despawn proposals** must enumerate the components the entity had *before* the despawn is applied. For each tracked TypeId currently present on the entity (`world.columns.get(t).map_or(false, |c| c.contains_key(&entity))`), write `entity` into `pending.per_component[t].removed`. Also write `entity` into `pending.despawned`. Then despawn.
+- **Direct world mutations** outside the apply path (e.g. `world.spawn` called between phases for test setup, `world.insert` for initialization) are silent — they do not write to `pending`. This matches the contract bullet in "What stays the same."
 
 ### D7 — Storage cost / opt-in scope
 
@@ -198,9 +210,9 @@ Spawn and despawn are entity-level and *always* tracked (no per-type cost — tw
 
 Feature 3 makes systems and the reduce loop optionally concurrent. Events are computed in the apply step, which is still serial — the parallel reduce loop returns a `Vec<(TypeId, EntityId, Option<AnyComponent>)>` that the main thread iterates to apply. The event-log writes happen inside that serial iterator, so no synchronization is needed and no contention is added on the parallel paths.
 
-System fan-out under `.parallel()` is also unaffected: systems read the previous step's events through `&World`, which is `Sync`. The `HashSet`s are immutable during the systems' execution — they're read-only between the start-of-phase clear-and-rebuild and the start-of-next-phase clear. No data race; no lock needed.
+System fan-out under `.parallel()` is also unaffected: systems read events through `&World`, which is `Sync`. Both `published` and `pending` are stable for the duration of system execution — `published` is mutated only by `flush_events` (called once at the start of `Schedule::step`, before any phase runs), and `pending` is mutated only inside the serial apply step (after all the parallel systems in a phase have joined). No data race; no lock needed.
 
-**Confirmed: no interaction.** Events compose cleanly with `parallel()` and `parallel_reduce()`. Tests should include one combined-mode case to prove it, but no design change is required.
+**Confirmed: no interaction.** Events compose cleanly with `parallel()` and `parallel_reduce()`. Tests should include one combined-mode case per window to prove it, but no design change is required.
 
 ### D9 — `Phase::step` early-return on empty phase
 
@@ -221,17 +233,18 @@ The clear-in-place form is a small constant-factor improvement, well-supported b
 The events must (a) accurately reflect the previous tick's transitions, (b) be the *same snapshot* for every phase within a tick, (c) cost nothing for non-tracked types, (d) compose correctly with parallel mode, (e) panic loudly on misuse, (f) survive the `Schedule::step`-owned swap and the manual `world.flush_events()` escape hatch. Coverage:
 
 1. **Existing tests pass unchanged.** None touch event APIs; no regression risk.
-2. **`Query::changed::<C>()` returns entities whose `C` was set in the previous tick.** Includes both first-time `(None → Some)` and subsequent `(Some → Some)`. Visible only after a `flush_events`/`Schedule::step` boundary.
-3. **`Query::added::<C>()` returns only entities where `C` first appeared in the previous tick.** Excludes `(Some → Some)` transitions.
+2. **`Query::changed::<C>()` returns entities whose `C` was set in the previous tick via `(Some → Some)`.** Excludes first-time `(None → Some)` (those appear in `added` only). Visible only after a `flush_events`/`Schedule::step` boundary.
+3. **`Query::added::<C>()` returns only entities where `C` first appeared in the previous tick.** Excludes `(Some → Some)` transitions. Disjoint from `changed::<C>()` — asserted by collecting both into `HashSet`s and checking their intersection is empty for the same tick.
 4. **`World::removed::<C>()` returns entities that lost `C` in the previous tick.** Includes `(Some → None)` via `Remove` proposal and component-loss via `Despawn` for entities that had `C`.
 5. **`World::despawned()` returns entities removed entirely in the previous tick** via a `Despawn` proposal. Does *not* include direct out-of-`Phase::step` `world.despawn()` calls between schedule steps (those aren't proposal-driven and don't go through the apply path that writes events).
-6. **`World::spawned()` returns entities created in the previous tick via a `Spawn` proposal.** Symmetric with despawned.
+5b. **Direct world mutations are silent.** Call `world.spawn(...)`, `world.despawn(e)`, `world.insert::<C>(e, ...)`, `world.remove::<C>(e)` directly (outside any `Phase::step`), then `flush_events`. Assert all five bare read accessors are empty in the next tick.
+6. **`World::spawned()` returns entities created in the previous tick via a `Spawn` proposal.** Symmetric with despawned. Each tracked component in the spawn bundle also appears in `added::<C>()` for the new entity.
 7. **Same-tick consistent snapshot across phases.** Schedule with phase A (writes Position to e1) → phase B (reads `changed::<Position>`). Assert phase B sees the *previous* schedule step's writes, **not** phase A's writes from this tick — the snapshot is identical for every phase in tick N. Run a second `Schedule::step` and confirm both phases now see e1.
 8. **Visibility cleared on next `Schedule::step`.** Run schedule step T (writes e1), then step T+1 (writes e2). In step T+1's systems, `published` has e1. In step T+2's systems, `published` has only e2 — e1 was swapped out.
 9. **`World::flush_events()` is the explicit boundary.** Build a world, call `phase.step(&mut world)` directly (no schedule). Confirm no events visible until `world.flush_events()`; after the call, the published log has the writes. A second direct `phase.step` plus another `flush_events` confirms the cycle.
 10. **Untracked component panics on query.** `query().changed::<Untracked>()` panics with a message naming the type.
 11. **Untracked component panics on world-side read.** `world.removed::<Untracked>()` panics with a message naming the type.
-12. **`(Some → Some)` reducer no-op still fires `changed`.** A reducer that returns the same value the world already has produces a `changed` event (the documented value-blind behavior from D3).
+12. **`(Some → Some)` reducer no-op still fires `changed`.** A reducer that returns the same value the world already has produces a `changed` event (the documented value-blind behavior from D3). The entity does *not* appear in `added::<C>()` (it was already present).
 13. **Cost-proportional to change.** 1000 entities, one updates between two schedule steps: `changed::<Position>().into_iter().count() == 1` in the next tick.
 14. **Composes with `Phase::parallel()`.** The same schedule run under `.parallel()` and serial produces the same `published` event sets (asserted via collected `HashSet<EntityId>` equality after one `Schedule::step`).
 15. **Composes with `Phase::parallel_reduce()`.** Same shape; event-log writes happen in the post-reduce serial apply loop, so this is a regression test for that.
@@ -241,7 +254,7 @@ The events must (a) accurately reflect the previous tick's transitions, (b) be t
 19. **Composes with `Phase::parallel()` for pending reads.** Under `.parallel()` every system in the phase sees the same `pending` snapshot (writes from prior phases, not from sibling parallel systems). Assert a parallel phase's `pending().changed::<C>()` reads return exactly the prior-phase writes, regardless of mode.
 20. **Tracking is opt-in: untracked types impose no per-entity cost.** Implicitly enforced by the storage shape (no entry in `per_component`). Skip as a behavioral test; covered by code review.
 
-**Recommendation:** new file `tests/it-lifecycle-events.rs` for tests 2–19. Test 1 is the existing suite continuing to pass. Test 20 is implicit in the storage shape; skip.
+**Recommendation:** new file `tests/it-lifecycle-events.rs` for tests 2–19 (plus 5b). Test 1 is the existing suite continuing to pass. Test 20 is implicit in the storage shape; skip.
 
 ### D12 — Naming
 
@@ -282,7 +295,7 @@ for e in world.pending().removed::<Position>() { ... }
 - Bare reads (`changed`, `added`, `removed`, `despawned`, `spawned`) ↔ `published` ↔ "previous tick."
 - `pending().*` reads ↔ `pending` ↔ "this tick so far, up to whatever phase is currently running."
 - The two windows are disjoint by construction — `published` and `pending` are separate buffers. A consumer that wants both windows reads both APIs and unions the result client-side. (No `combined()` accessor; that would re-introduce the double-processing ambiguity from Shape A.)
-- Intra-step reads are *non-deterministic with respect to phase ordering within a tick if the phase order isn't fixed*. Today phase order is fixed (registration order on `Schedule`), so this is a future-feature concern; documented as a caveat now so it stays in mind.
+- `pending` reads reflect writes from every phase that has already finished apply in this tick, and *no* writes from systems still running in the current phase (writes go into `pending` only during the post-reduce serial apply step). Today phase order within a `Schedule` is fixed (registration order), so consecutive ticks produce the same `pending` snapshot at the same phase boundary; a future feature that reorders phases or adds schedule-level parallelism would break that — flagged here so it stays in mind.
 
 **Composition with `Phase::parallel()`:** under `.parallel()` the phase's systems all run concurrently and *all* see the same `pending` snapshot — namely, the writes from every *prior* phase in the schedule, but not the writes from any other system in the same parallel phase (which haven't run apply yet). This is consistent with how cross-tick reads work under parallel: every system sees the same `published`. The mental model: writes become observable in `pending` only after apply, which is serial regardless of `.parallel()` setting.
 
@@ -306,7 +319,7 @@ Bounded feature. No new traits, no public-trait reshape, no parallelism story to
 6. New `Query::added::<C>()` and `Query::changed::<C>()` filters: each pushes a `(TypeId, EventKind)` predicate carrying the source buffer (published or pending). `QueryIter` intersects matched entities with the matching set from the named buffer. Untracked-type filter constructors panic.
 7. New `PendingEvents<'_>` wrapper + `World::pending()` accessor; new `PendingQuery<'_>` wrapper + `Query::pending()` accessor. The pending-side read methods are thin redirects through the same predicate machinery as step 5/6, parameterized to read from `pending` instead of `published`.
 
-**Risk:** low. No safety story to relitigate; no order-independence question (events are sets); no parallelism interaction (proven in D8). Performance impact is bounded to "per-tracked-type-per-tick bookkeeping cost," which the user controls via opt-in. The only behavior change to existing code paths is the new `Schedule::step` flush call — it's a no-op when no types are tracked (swap-and-clear on empty buffers), and any consumer not using the event APIs sees identical end-state.
+**Risk:** low. No safety story to relitigate; no order-independence question (events are sets); no parallelism interaction (proven in D8). Performance impact is bounded to "per-tracked-type-per-tick bookkeeping cost," which the user controls via opt-in. The only behavior change to existing code paths is the new `Schedule::step` flush call and the apply-side event writes — both are structurally invisible to consumers that never call the event read APIs (no end-state difference; only a small constant overhead from clearing the always-tracked spawn/despawn sets and from one pre-apply presence check per resolved component group).
 
 **Public API delta:**
 
