@@ -15,3 +15,7 @@ harness = false
 [[bench]]
 name = "systems_fan_out"
 harness = false
+
+[[bench]]
+name = "reduce_fan_out"
+harness = false
