@@ -32,6 +32,8 @@ fn maintain_food_index(world: &World) -> Vec<Proposal> {
 }
 ```
 
+Variant A is preferred over Variant B.
+
 The exact shape (filter vs. event batch vs. callback) is a research-stage decision. What matters at this stage is the contract:
 
 - A consumer should be able to maintain a derived view of an entity set with cost proportional to the *change* in that set, not its size.
