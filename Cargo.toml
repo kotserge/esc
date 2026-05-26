@@ -36,3 +36,7 @@ harness = false
 [[bench]]
 name = "proposal_allocation_density"
 harness = false
+
+[[bench]]
+name = "tracked_membership_churn"
+harness = false
