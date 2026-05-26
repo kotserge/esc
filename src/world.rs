@@ -210,6 +210,9 @@ impl World {
             column.remove(&entity);
         }
         self.columns.retain(|_, column| !column.is_empty());
+        // Drop the index entry. If record_despawn_events already drained it (apply-path
+        // case), this is a no-op HashMap::remove on the absent key.
+        let _ = self.record_tracked_membership_drop_entity(entity);
     }
 
     /// Whether `entity` exists in the world.
@@ -273,20 +276,28 @@ impl World {
     /// Inserts `component` on `entity`, returning the previous value if one was present.
     pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
         let type_id = TypeId::of::<C>();
-        self.columns
+        let previous = self
+            .columns
             .entry(type_id)
             .or_default()
             .insert(entity, Box::new(component))
-            .map(|previous| *previous.downcast::<C>().unwrap())
+            .map(|previous| *previous.downcast::<C>().unwrap());
+        self.record_tracked_membership_add(type_id, entity);
+        previous
     }
 
     /// Removes and returns component `C` from `entity`, if present.
     pub fn remove<C: Component>(&mut self, entity: EntityId) -> Option<C> {
         let type_id = TypeId::of::<C>();
-        self.columns
+        let removed = self
+            .columns
             .get_mut(&type_id)?
             .remove(&entity)
-            .map(|component| *component.downcast::<C>().unwrap())
+            .map(|component| *component.downcast::<C>().unwrap());
+        if removed.is_some() {
+            self.record_tracked_membership_remove(type_id, entity);
+        }
+        removed
     }
 
     /// Borrows component `C` of `entity`, or `None` if absent.
@@ -331,11 +342,14 @@ impl World {
             .entry(type_id)
             .or_default()
             .insert(entity, value);
+        self.record_tracked_membership_add(type_id, entity);
     }
 
     pub(crate) fn raw_remove_component(&mut self, type_id: TypeId, entity: EntityId) {
-        if let Some(column) = self.columns.get_mut(&type_id) {
-            column.remove(&entity);
+        if let Some(column) = self.columns.get_mut(&type_id)
+            && column.remove(&entity).is_some()
+        {
+            self.record_tracked_membership_remove(type_id, entity);
         }
     }
 
@@ -427,7 +441,6 @@ impl World {
     /// and not already present (dedupe per feature 8 D2). No-op for untracked types.
     /// Used by the despawn fast-path to enumerate which tracked types an entity had
     /// without iterating every column.
-    #[allow(dead_code)] // wired up in step 2 of feature 8
     pub(crate) fn record_tracked_membership_add(&mut self, type_id: TypeId, entity: EntityId) {
         if !self.tracked.contains(&type_id) {
             return;
@@ -442,7 +455,6 @@ impl World {
     /// when the entry doesn't exist. Drops the entity's entry entirely when its list
     /// goes empty to keep the map proportional to "entities with tracking", not
     /// "entities that ever had tracking."
-    #[allow(dead_code)] // wired up in step 2 of feature 8
     pub(crate) fn record_tracked_membership_remove(&mut self, type_id: TypeId, entity: EntityId) {
         if !self.tracked.contains(&type_id) {
             return;
@@ -461,7 +473,6 @@ impl World {
     /// had (or `None` if it had none). Used by both `record_despawn_events` and
     /// `World::despawn` — the second caller passes through the returned value and
     /// discards it.
-    #[allow(dead_code)] // wired up in step 2 of feature 8
     pub(crate) fn record_tracked_membership_drop_entity(
         &mut self,
         entity: EntityId,
