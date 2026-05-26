@@ -31,10 +31,16 @@ impl Schedule {
     /// collected, then despawn-before-reduce-before-spawn is applied — before
     /// the next phase begins.
     ///
+    /// Each call begins by publishing the lifecycle events accumulated during
+    /// the previous tick (via [`World::flush_events`]) so that systems read a
+    /// stable snapshot of "what changed last tick" through the bare lifecycle
+    /// reads on [`World`] and [`Query`](crate::Query).
+    ///
     /// # Panics
     /// Panics if any phase's reduce pass cannot resolve a proposal; see
     /// [`Phase::step`] for the exact condition.
     pub fn step(&self, world: &mut World) {
+        world.flush_events();
         for phase in &self.phases {
             phase.step(world);
         }
