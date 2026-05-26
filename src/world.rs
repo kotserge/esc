@@ -120,7 +120,22 @@ impl World {
     /// assert!(world.query().added::<Position>().into_iter().any(|v| v.id() == e));
     /// ```
     pub fn track<C: Component>(&mut self) {
-        self.tracked.insert(TypeId::of::<C>());
+        let type_id = TypeId::of::<C>();
+        if !self.tracked.insert(type_id) {
+            return; // already tracked; idempotent no-op
+        }
+        // Retroactively populate the per-entity index for entities that already have C.
+        // Without this, despawns of pre-tracked entities would silently drop their
+        // `removed::<C>` events once `record_despawn_events` starts reading the index.
+        if let Some(column) = self.columns.get(&type_id) {
+            let entities: Vec<EntityId> = column.keys().copied().collect();
+            for entity in entities {
+                self.entity_tracked_types
+                    .entry(entity)
+                    .or_default()
+                    .push(type_id);
+            }
+        }
     }
 
     /// Builder-style counterpart to [`track`](Self::track).
