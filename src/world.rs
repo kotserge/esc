@@ -1,6 +1,7 @@
 //! The world — stores entities, their components, and world-level resources.
 
 use crate::{
+    change_log::ChangeLog,
     component::{Component, ComponentBundle},
     entity::EntityId,
     erased::AnyComponent,
@@ -28,8 +29,10 @@ pub struct World {
     resources: Resources,
     next_id: u64,
     entities: HashSet<EntityId>,
-    columns: HashMap<TypeId, HashMap<EntityId, AnyComponent>>,
+    pub(crate) columns: HashMap<TypeId, HashMap<EntityId, AnyComponent>>,
     pub(crate) locked: Option<LockedResources>,
+    pub(crate) change_log: ChangeLog,
+    pub(crate) tracked: HashSet<TypeId>,
 }
 
 impl World {
@@ -77,6 +80,37 @@ impl World {
     pub fn with_entity(mut self, bundle: ComponentBundle) -> Self {
         self.spawn(bundle);
         self
+    }
+
+    /// Opts into tracking lifecycle events for component type `C`.
+    ///
+    /// After calling this, [`Phase::step`](crate::Phase::step) records `added` / `changed`
+    /// / `removed` transitions for `C` into the world's change log. The corresponding read
+    /// methods on `World` and `Query` then return non-panicking iterators; reads on a type
+    /// that has not been tracked panic. Tracking is idempotent — calling twice for the
+    /// same type is a no-op.
+    ///
+    /// Entity-level spawn and despawn events are always tracked and require no opt-in.
+    pub fn track<C: Component>(&mut self) {
+        self.tracked.insert(TypeId::of::<C>());
+    }
+
+    /// Builder-style counterpart to [`track`](Self::track).
+    #[must_use]
+    pub fn with_tracked<C: Component>(mut self) -> Self {
+        self.track::<C>();
+        self
+    }
+
+    /// Publishes the events accumulated in the world's pending buffer (making them visible
+    /// via the bare lifecycle reads) and clears the now-prior buffer in place to receive
+    /// the next tick's writes.
+    ///
+    /// Called automatically at the start of every [`Schedule::step`](crate::Schedule::step);
+    /// also available for direct [`Phase::step`](crate::Phase::step) callers that manage
+    /// their own tick boundary.
+    pub fn flush_events(&mut self) {
+        self.change_log.swap_and_clear();
     }
 
     /// Borrows the resource of type `R`, or `None` if none was inserted.

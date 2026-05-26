@@ -8,6 +8,7 @@
 //! The integration tests are worked examples; `tests/it-conway-game-of-life.rs` is the
 //! canonical one. Import the public API from the crate root or the [`prelude`].
 
+mod change_log;
 mod component;
 mod entity;
 mod erased;
