@@ -32,3 +32,7 @@ harness = false
 [[bench]]
 name = "spawn_despawn_churn"
 harness = false
+
+[[bench]]
+name = "proposal_allocation_density"
+harness = false
