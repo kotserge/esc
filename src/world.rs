@@ -371,20 +371,17 @@ impl World {
     /// Records the lifecycle events for a despawn — per-tracked-type `removed` for every
     /// tracked component the entity has, plus the entity-level `despawned`.
     ///
-    /// Must be called *before* [`Self::despawn`] so the component columns are still
-    /// populated for the per-type enumeration.
+    /// Reads the entity's tracked-type list from the per-entity index and clears it in
+    /// one step (the entity is about to be despawned anyway). The subsequent
+    /// [`Self::despawn`] call's drop-entity helper finds nothing to drop — that's a
+    /// documented no-op `HashMap::remove` on the absent key.
     pub(crate) fn record_despawn_events(&mut self, entity: EntityId) {
-        let tracked = &self.tracked;
-        let columns = &self.columns;
         let pending = &mut self.change_log.pending;
-        for type_id in tracked {
-            if columns
-                .get(type_id)
-                .is_some_and(|c| c.contains_key(&entity))
-            {
+        if let Some(types) = self.entity_tracked_types.remove(&entity) {
+            for type_id in types {
                 pending
                     .per_component
-                    .entry(*type_id)
+                    .entry(type_id)
                     .or_default()
                     .removed
                     .insert(entity);
