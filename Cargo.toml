@@ -11,3 +11,7 @@ criterion = "0.5"
 [[bench]]
 name = "phase_step_baseline"
 harness = false
+
+[[bench]]
+name = "systems_fan_out"
+harness = false
