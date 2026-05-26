@@ -23,3 +23,7 @@ harness = false
 [[bench]]
 name = "lifecycle_overhead"
 harness = false
+
+[[bench]]
+name = "conway_end_to_end"
+harness = false
