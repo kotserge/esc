@@ -263,6 +263,90 @@ impl World {
         }
     }
 
+    /// Records the lifecycle events for a despawn — per-tracked-type `removed` for every
+    /// tracked component the entity has, plus the entity-level `despawned`.
+    ///
+    /// Must be called *before* [`Self::despawn`] so the component columns are still
+    /// populated for the per-type enumeration.
+    pub(crate) fn record_despawn_events(&mut self, entity: EntityId) {
+        let tracked = &self.tracked;
+        let columns = &self.columns;
+        let pending = &mut self.change_log.pending;
+        for type_id in tracked {
+            if columns
+                .get(type_id)
+                .is_some_and(|c| c.contains_key(&entity))
+            {
+                pending
+                    .per_component
+                    .entry(*type_id)
+                    .or_default()
+                    .removed
+                    .insert(entity);
+            }
+        }
+        pending.despawned.insert(entity);
+    }
+
+    /// Records a single `(component, entity)` transition produced by the apply step.
+    /// `was_present` is the component's presence on `entity` *before* the apply mutation;
+    /// `false` writes to `added`, `true` writes to `changed`. No-op for untracked types.
+    pub(crate) fn record_set_event(
+        &mut self,
+        type_id: TypeId,
+        entity: EntityId,
+        was_present: bool,
+    ) {
+        if !self.tracked.contains(&type_id) {
+            return;
+        }
+        let events = self
+            .change_log
+            .pending
+            .per_component
+            .entry(type_id)
+            .or_default();
+        if was_present {
+            events.changed.insert(entity);
+        } else {
+            events.added.insert(entity);
+        }
+    }
+
+    /// Records a `(Some -> None)` transition in the apply loop. Caller must only invoke
+    /// when the component was present pre-apply (the apply loop already discriminates).
+    /// No-op for untracked types.
+    pub(crate) fn record_remove_event(&mut self, type_id: TypeId, entity: EntityId) {
+        if !self.tracked.contains(&type_id) {
+            return;
+        }
+        self.change_log
+            .pending
+            .per_component
+            .entry(type_id)
+            .or_default()
+            .removed
+            .insert(entity);
+    }
+
+    /// Records the lifecycle events for a proposal-driven spawn — entity-level `spawned`
+    /// plus per-tracked-type `added` for every component in the bundle's `type_ids`.
+    /// Caller captures the TypeIds before the bundle is consumed by [`Self::spawn`].
+    pub(crate) fn record_spawn_events(&mut self, entity: EntityId, type_ids: &[TypeId]) {
+        self.change_log.pending.spawned.insert(entity);
+        for type_id in type_ids {
+            if self.tracked.contains(type_id) {
+                self.change_log
+                    .pending
+                    .per_component
+                    .entry(*type_id)
+                    .or_default()
+                    .added
+                    .insert(entity);
+            }
+        }
+    }
+
     fn allocate_id(&mut self) -> EntityId {
         let entity = EntityId(self.next_id);
         self.next_id += 1;

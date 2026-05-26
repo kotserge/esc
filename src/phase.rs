@@ -294,6 +294,9 @@ impl Phase {
 
         by_component.retain(|(_, entity), _| !despawns.contains(entity) && world.exists(*entity));
         for entity in &despawns {
+            world.record_despawn_events(*entity);
+        }
+        for entity in &despawns {
             world.despawn(*entity);
         }
 
@@ -324,15 +327,27 @@ impl Phase {
         };
 
         for (type_id, entity, next) in resolved {
+            let was_present = world
+                .columns
+                .get(&type_id)
+                .is_some_and(|c| c.contains_key(&entity));
             match next {
-                Some(value) => world.raw_insert_component(type_id, entity, value),
+                Some(value) => {
+                    world.raw_insert_component(type_id, entity, value);
+                    world.record_set_event(type_id, entity, was_present);
+                }
                 None => {
                     world.raw_remove_component(type_id, entity);
+                    if was_present {
+                        world.record_remove_event(type_id, entity);
+                    }
                 }
             }
         }
         for bundle in spawns {
-            world.spawn(bundle);
+            let type_ids: Vec<TypeId> = bundle.parts.iter().map(|(t, _)| *t).collect();
+            let entity = world.spawn(bundle);
+            world.record_spawn_events(entity, &type_ids);
         }
     }
 }
