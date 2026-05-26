@@ -388,8 +388,8 @@ fn dispatch_reducer(
     }
 }
 
-/// Runs `entries` concurrently via `std::thread::scope`. Mut entries' resources are taken
-/// before fan-out and put back after join — including on panic — so the consistency
+/// Runs `entries` concurrently via rayon's work-stealing pool. Mut entries' resources are
+/// taken before fan-out and put back after join — including on panic — so the consistency
 /// invariant from feature 4 D16 carries through to parallel mode. Returns per-entry
 /// `Proposals` in registration order; re-raises the first panic after every put-back has
 /// run.
@@ -398,6 +398,8 @@ fn run_systems_parallel(
     world: &mut World,
     phase_name: &str,
 ) -> Vec<Proposals> {
+    use rayon::prelude::*;
+
     let mut slots: Vec<Option<Box<dyn Any + Send>>> = entries
         .iter()
         .map(|entry| match entry {
@@ -407,29 +409,20 @@ fn run_systems_parallel(
         .collect();
 
     let world_ref: &World = &*world;
-    let mut results: Vec<Result<Proposals, Box<dyn Any + Send>>> =
-        Vec::with_capacity(entries.len());
 
-    std::thread::scope(|s| {
-        let handles: Vec<_> = entries
-            .iter()
-            .zip(slots.iter_mut())
-            .map(|(entry, slot)| {
-                s.spawn(move || -> Result<Proposals, Box<dyn Any + Send>> {
-                    catch_unwind(AssertUnwindSafe(|| match entry {
-                        PhaseEntry::Read(sys) => sys.run(world_ref),
-                        PhaseEntry::Mut(sys) => {
-                            let bag = slot.as_mut().expect("BUG: mut entry has no slot");
-                            sys.run_taken(world_ref, bag.as_mut())
-                        }
-                    }))
-                })
-            })
-            .collect();
-        for handle in handles {
-            results.push(handle.join().unwrap_or_else(Err));
-        }
-    });
+    let results: Vec<Result<Proposals, Box<dyn Any + Send>>> = entries
+        .par_iter()
+        .zip(slots.par_iter_mut())
+        .map(|(entry, slot)| {
+            catch_unwind(AssertUnwindSafe(|| match entry {
+                PhaseEntry::Read(sys) => sys.run(world_ref),
+                PhaseEntry::Mut(sys) => {
+                    let bag = slot.as_mut().expect("BUG: mut entry has no slot");
+                    sys.run_taken(world_ref, bag.as_mut())
+                }
+            }))
+        })
+        .collect();
 
     for (entry, slot) in entries.iter().zip(slots) {
         if let (PhaseEntry::Mut(sys), Some(bag)) = (entry, slot) {
@@ -452,9 +445,9 @@ fn run_systems_parallel(
     out
 }
 
-/// Reduces `groups` concurrently via `std::thread::scope`. One task per group; returns
-/// the resolved values in arbitrary order (apply does not depend on order). Re-raises the
-/// first panic after the scope joins.
+/// Reduces `groups` concurrently via rayon's work-stealing pool. One task per group;
+/// returns the resolved values in arbitrary order (apply does not depend on order).
+/// Re-raises the first panic after the join.
 fn run_reduce_parallel(
     groups: Vec<((TypeId, EntityId), Vec<ErasedChange>)>,
     world: &World,
@@ -462,34 +455,26 @@ fn run_reduce_parallel(
     reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,
     default_strategy: Option<DefaultStrategy>,
 ) -> Vec<(TypeId, EntityId, Option<AnyComponent>)> {
-    type ReduceResult = (TypeId, EntityId, Option<AnyComponent>);
-    let mut results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> =
-        Vec::with_capacity(groups.len());
+    use rayon::prelude::*;
 
-    std::thread::scope(|s| {
-        let handles: Vec<_> = groups
-            .into_iter()
-            .map(|((type_id, entity), changes)| {
-                s.spawn(move || -> Result<ReduceResult, Box<dyn Any + Send>> {
-                    catch_unwind(AssertUnwindSafe(|| {
-                        let resolved = dispatch_reducer(
-                            type_id,
-                            entity,
-                            changes,
-                            world,
-                            phase_name,
-                            reducers,
-                            default_strategy,
-                        );
-                        (type_id, entity, resolved)
-                    }))
-                })
-            })
-            .collect();
-        for handle in handles {
-            results.push(handle.join().unwrap_or_else(Err));
-        }
-    });
+    type ReduceResult = (TypeId, EntityId, Option<AnyComponent>);
+    let results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> = groups
+        .into_par_iter()
+        .map(|((type_id, entity), changes)| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let resolved = dispatch_reducer(
+                    type_id,
+                    entity,
+                    changes,
+                    world,
+                    phase_name,
+                    reducers,
+                    default_strategy,
+                );
+                (type_id, entity, resolved)
+            }))
+        })
+        .collect();
 
     let mut out = Vec::with_capacity(results.len());
     let mut first_err: Option<Box<dyn Any + Send>> = None;
