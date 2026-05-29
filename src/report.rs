@@ -1,6 +1,11 @@
 //! Per-phase and per-step instrumentation reports handed back by
 //! [`Phase::step`](crate::Phase::step) and [`Schedule::step`](crate::Schedule::step).
 //!
+//! Two kinds of telemetry flow through one surface: **framework-measured** —
+//! per-phase and per-step wall-clock plus the apply-pass counts each phase
+//! computes — and **consumer-derived** — values a registered producer computes
+//! from the world (see [`Schedule::with_metric`](crate::Schedule::with_metric)).
+//!
 //! Reports are a pure read channel: producing them never alters what a step does.
 //! A non-instrumented [`Schedule`](crate::Schedule) returns an empty
 //! [`StepReport`] and pays no timing or allocation cost (see
@@ -82,6 +87,33 @@ impl PhaseReport {
 /// wall-clock, per-phase [`PhaseReport`]s, and the values of every registered
 /// metric. Empty when the schedule is not
 /// [instrumented](crate::Schedule::instrumented).
+///
+/// # Example
+///
+/// ```
+/// use esc::prelude::*;
+///
+/// struct Alive(usize);
+/// #[derive(Clone, Copy)]
+/// struct Cell;
+///
+/// let mut world = World::new();
+/// world.spawn(ComponentBundle::new().with(Cell));
+/// world.spawn(ComponentBundle::new().with(Cell));
+///
+/// let schedule = Schedule::new()
+///     .instrumented()
+///     .with_phase(
+///         Phase::new("tick")
+///             .with_default_strategy(DefaultStrategy::LastWriteWins)
+///             .with_system(|_w: &World| Proposals::new()),
+///     )
+///     .with_metric(|w: &World| Alive(w.query().with::<Cell>().into_iter().count()));
+///
+/// let report = schedule.step(&mut world);
+/// assert!(report.phase("tick").is_some());
+/// assert_eq!(report.metric::<Alive>().map(|a| a.0), Some(2));
+/// ```
 #[derive(Default)]
 pub struct StepReport {
     total: Duration,
