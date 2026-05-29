@@ -17,6 +17,7 @@ use crate::{
     },
     proposal::{Proposal, ProposalKind, Proposals},
     reducer::Reducer,
+    report::PhaseReport,
     system::System,
     world::World,
 };
@@ -86,6 +87,11 @@ impl Phase {
             parallel: false,
             parallel_reduce: false,
         }
+    }
+
+    /// The phase's name, as given to [`Phase::new`].
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Enables concurrent execution of this phase's systems.
@@ -217,6 +223,15 @@ impl Phase {
     /// each reduction group runs on its own rayon task. Both default off; either may
     /// be set independently of the other.
     ///
+    /// # Reports
+    /// Returns a [`PhaseReport`] of this step's apply-pass counts (proposals
+    /// collected, spawns, despawns, reduction groups). The report's
+    /// [`elapsed`](PhaseReport::elapsed) is zero — a phase does not time itself;
+    /// [`Schedule::step`](crate::Schedule::step) measures and stamps the duration.
+    /// The counts are computed unconditionally but cost only O(1) reads of
+    /// existing state plus one increment per collected proposal, so a direct
+    /// caller that ignores the return value pays no measurable overhead.
+    ///
     /// # Panics
     /// - Panics if a `Set` or `Remove` proposal targets a component type with no
     ///   registered reducer on this phase and the phase has no default strategy set.
@@ -251,9 +266,9 @@ impl Phase {
     /// reads expose them within the same tick. Direct out-of-`Phase::step` mutations on
     /// [`World`] (e.g. [`World::spawn`](crate::World::spawn) called between phases) are
     /// silent — events describe the proposal pipeline's output only.
-    pub fn step(&self, world: &mut World) {
+    pub fn step(&self, world: &mut World) -> PhaseReport {
         if self.entries.is_empty() {
-            return;
+            return PhaseReport::counts(0, 0, 0, 0);
         }
 
         world.lock_resources(&self.name, &self.mut_resources);
@@ -293,9 +308,11 @@ impl Phase {
         let mut by_component: HashMap<(TypeId, EntityId), Vec<ErasedChange>> = HashMap::new();
         let mut spawns: Vec<ComponentBundle> = Vec::new();
         let mut despawns: HashSet<EntityId> = HashSet::new();
+        let mut proposals = 0usize;
 
         for batch in batches {
             for Proposal(kind) in batch {
+                proposals += 1;
                 match kind {
                     ProposalKind::Set {
                         entity,
@@ -322,6 +339,7 @@ impl Phase {
         }
 
         by_component.retain(|(_, entity), _| !despawns.contains(entity) && world.exists(*entity));
+        let groups = by_component.len();
         for entity in &despawns {
             world.record_despawn_events(*entity);
         }
@@ -373,11 +391,15 @@ impl Phase {
                 }
             }
         }
+        let spawn_count = spawns.len();
+        let despawn_count = despawns.len();
         for bundle in spawns {
             let type_ids: Vec<TypeId> = bundle.parts.iter().map(|(t, _)| *t).collect();
             let entity = world.spawn(bundle);
             world.record_spawn_events(entity, &type_ids);
         }
+
+        PhaseReport::counts(proposals, spawn_count, despawn_count, groups)
     }
 }
 
