@@ -111,6 +111,33 @@ cache-miss/allocation counts — for attribution run it under `perf stat` / `dha
 out of band; the committed bench stays criterion-only per `benches/README.md`.
 This is the "before" for D1–D4 and the regression guard afterward.
 
+#### Baseline snapshot
+
+`component_scan`, criterion `--quick`. Machine: AMD Ryzen 5 5600H (12 threads),
+rustc 1.94.0, 2026-05-29. Point estimates; criterion's own baselines live in
+`target/criterion/` (local-only) — this written snapshot is the cross-machine
+reference for D1–D4. Numbers are machine-specific; re-baseline on the same box
+before comparing.
+
+| N       | `single` total | `single` /entity | `two` total | `two` /entity |
+|---------|----------------|------------------|-------------|---------------|
+| 1,000   | 68.1 µs        | 68.1 ns          | 133.3 µs    | 133.3 ns      |
+| 10,000  | 719.6 µs       | 72.0 ns          | 1.405 ms    | 140.5 ns      |
+| 100,000 | 7.99 ms        | 79.9 ns          | 16.67 ms    | 166.7 ns      |
+
+Reading two `i64`s should cost ~1–5 ns/entity from a dense array; we pay
+68–167 ns — the double hash (`TypeId` → column, `EntityId` → slot) + fat-pointer
+deref + downcast per `get::<C>()`. That gap is the headroom D2/D3 target.
+
+- **Locality penalty rises with N** (the curve to flatten): `single` 68 → 72 →
+  80 ns/entity (+17 % over 1k → 100k), `two` 133 → 141 → 167 ns/entity (+25 %). A
+  moderate rise, not a cliff — the fixed hashing cost masks some misses, and the
+  tight spawn loop likely left boxes roughly sequential in the heap (a churning,
+  long-running sim would fragment that and widen the gap).
+- **Multi-column ≈ 2× and scales worse:** `two` ≈ 2× `single` (two lookups/entity)
+  and rises 25 % vs 17 % — the two-scattered-columns cost archetypes/D3 attack,
+  distinct from the single-column case D2 already helps.
+
 ### D1 — Thread-caching global allocator (zero API change)
 Drop in `mimalloc` / `jemalloc` via `#[global_allocator]` (in the *consumer*, or
 behind a crate feature). Attacks cost (1) and the parallel allocator contention
