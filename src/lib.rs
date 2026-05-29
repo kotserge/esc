@@ -46,7 +46,7 @@ pub mod prelude {
     pub use crate::proposal::{Proposal, Proposals};
     pub use crate::query::{PendingQuery, Query};
     pub use crate::reducer::Reducer;
-    pub use crate::report::PhaseReport;
+    pub use crate::report::{PhaseReport, StepReport};
     pub use crate::resource::Resource;
     pub use crate::schedule::Schedule;
     pub use crate::system::{Conditional, System, SystemExt};
