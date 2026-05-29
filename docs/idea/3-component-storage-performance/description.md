@@ -1,0 +1,172 @@
+# Idea 3 — Component storage performance: boxing, locality, allocation churn
+
+## Observation
+
+The framework's defining storage choice — type-erased, individually-boxed
+component values in a map-of-maps — is the single biggest lever on simulation
+runtime. This doc captures *why*, separates the costs that actually matter from
+the ones that don't, and lays out a graduated ladder of changes to explore. It is
+shelved (no current consumer is large enough to be bottlenecked), but worth
+having written down as a known-known before a consumer hits the wall.
+
+Today's storage (`world.rs`):
+
+```rust
+HashMap<TypeId, HashMap<EntityId, AnyComponent>>   // AnyComponent = Box<dyn Any + Send + Sync>
+```
+
+Column-per-component-*type*, but each column is a `HashMap<EntityId, _>` of
+**individually boxed** values — not a dense array. So it is neither a true
+structure-of-arrays/archetype store nor a sparse-set; it is a map of maps of
+heap pointers.
+
+## Where the cost is
+
+Two categories of `Box<dyn …>` / dynamic dispatch, with very different profiles.
+
+**Per-value boxing (scales with the sim — this is what matters):**
+- Component storage: every component of every entity is its own allocation.
+- Proposals: `Proposal::set(e, c)` boxes `c` into `ProposalKind::Set { value: AnyComponent }`.
+- Reducer output: `erased.rs` does `reduce(...).map(|v| Box::new(v) as _)` — re-box per reduction group.
+- Metric values (feature 9): one `Box<dyn Any>` per metric per step (few; negligible).
+
+**Per-dispatch boxing (cheap — created once, called via vtable):**
+- `Arc<dyn System>`, `Arc<dyn ErasedReducer>`, `Arc<dyn ErasedMutSystem>`, `Arc<dyn ErasedMetric>`.
+
+### The three distinct costs
+
+1. **Heap allocation churn — real, scales per mutation.** A single `Set` walks the
+   pipeline allocating: proposal box → reducer downcasts it out, produces
+   `Option<C>`, re-boxes → apply inserts the new box and drops the prior stored
+   box. Roughly **2 allocs + 2–3 frees per mutated component per tick**, on top of
+   the container allocations the pipeline makes (`Proposals` per system,
+   `by_component` + its `Vec<ErasedChange>` per group). At 50k entities each
+   touching a component per tick that is ~100k+ allocs/tick of pipeline overhead.
+   This is what the `proposal_allocation_density` bench (feature 7) watches and
+   why it is documented as inherent.
+
+2. **Pointer indirection / cache locality — usually dominant at scale.** A boxed
+   value lives at a scattered heap address, not adjacent to its neighbours.
+   Iterating "all entities with `Position`" pointer-chases into random cache
+   lines: ~one cache miss per component access, no prefetch, no SIMD. Fast ECSs
+   (Bevy archetypes, EnTT/flecs sparse-sets) pack a component type into a dense
+   array precisely to stream through cache. For iteration-bound, large-N sims —
+   most simulations — this is typically the biggest factor; the workload becomes
+   memory-bandwidth bound, not compute bound.
+
+3. **Dynamic dispatch (vtable) — negligible here.** Every `dyn` call is
+   coarse-grained: once per system run, once per reduction group — never per
+   entity. The indirect call and lost inlining are amortised over all the work
+   inside. Downcasting (`downcast_ref::<C>()`) is one `TypeId` compare per erased
+   access. People fixate on this; it is the cheap part.
+
+### The compounding factor
+
+The box does not act alone. The inner store is `HashMap<EntityId, _>`, **keyed by
+entity, not a dense index**. Even with the box removed, a component access is
+still: hash `TypeId` → bucket → hash `EntityId` → bucket → value — two
+cache-unfriendly hash lookups. The box adds one more indirection on top of an
+already non-contiguous store. So "the boxing" and "the per-entity HashMap" are
+really one combined locality problem; fixing only the box helps allocation churn
+but not iteration locality.
+
+### Interaction with `parallel()`
+
+The global allocator is shared state. Under `Phase::parallel()` /
+`parallel_reduce()`, many rayon workers malloc proposal/reducer boxes at once and
+contend on allocator arenas, which can flatten parallel speedup. See
+`docs/migration/1-parallelism-regression/` for the rayon adoption context.
+
+## Possible directions (a graduated ladder — least to most invasive)
+
+Each rung is a separate, independently-shippable experiment. Earlier rungs are
+cheap and API-invisible; later rungs touch the storage model and the erased
+pipeline.
+
+### D1 — Thread-caching global allocator (zero API change)
+Drop in `mimalloc` / `jemalloc` via `#[global_allocator]` (in the *consumer*, or
+behind a crate feature). Attacks cost (1) and the parallel allocator contention
+directly, with no framework-API change. Open: make it a `esc` dev/bench feature
+only, or leave it entirely to consumers? Likely the latter — allocator choice is
+a binary-level decision, not a library's to impose.
+
+### D2 — Store components inline in the per-type map (kill the storage box)
+Replace `HashMap<EntityId, Box<dyn Any>>` per type with a type-erased *dense*
+container that owns `C` values inline (e.g. a `Vec<C>` behind an erased vtable for
+drop/swap/move, plus an `EntityId → index` map). Removes the per-stored-value
+allocation and gives **contiguous values within a type** — attacking both (1) and
+(2). The entity→index map is still a hash (or could become a sparse-set; see D3).
+Open questions:
+- How to erase a *homogeneous typed column* without per-element `Box`? A custom
+  `ErasedColumn` holding a `Vec<C>` + a manual vtable (`drop_at`, `swap_remove`,
+  `get_ptr`), or a blob `Vec<u8>` + layout. This is the crux of the work.
+- The proposal/reducer pipeline still hands values around type-erased
+  (`AnyComponent`). Either keep boxing *in the pipeline* (cheap-ish, transient)
+  and only densify *storage*, or thread typed columns all the way through reduce
+  (much larger change). Start with storage-only.
+- Keep the "any `Any + Send + Sync` is a component" ergonomics — no `PartialEq`,
+  no registration. A manual-vtable column can preserve that.
+
+### D3 — Sparse-set or archetype columns (kill the per-entity hash too)
+Go to dense contiguous arrays indexed via a sparse-set (`EntityId → dense index`,
+`dense → EntityId`) per component type, or full archetypes (entities grouped by
+component signature, each archetype a set of parallel dense arrays). Fully
+attacks (2): iteration streams through packed arrays, queries intersect by
+smallest set as today but over contiguous data.
+Open questions:
+- Sparse-set per type is simpler and matches the current "column-per-type,
+  pick-smallest-candidate" query model with minimal conceptual change; archetypes
+  iterate faster for multi-component queries but add an archetype graph,
+  move-on-insert/remove churn, and far more machinery. **Sparse-set is the likely
+  sweet spot** for this framework's philosophy (minimum surface, no archetype
+  bookkeeping).
+- Entity id reuse / generations: dense indices need a stable `EntityId → slot`
+  mapping; interacts with the opaque `EntityId` (inner `u64` is `pub(crate)`).
+- Interaction with the lifecycle change-log (feature 5) and the per-entity
+  tracked-type index (feature 8) — both currently lean on the map-of-maps shape.
+  A storage rewrite must keep their `added/changed/removed/spawned/despawned`
+  semantics intact.
+
+### D4 — Reduce pipeline allocation (orthogonal to storage)
+Independent of D2/D3: cut the transient boxing in the proposal→reduce→apply flow.
+Options to explore — small-buffer/inline storage for `Proposals`, arena/bump
+allocation for a tick's proposal boxes (reset each step), or a typed fast-path for
+single-`Set` groups that skips the `Vec<ErasedChange>`. Attacks cost (1) without
+touching the storage model.
+
+## Open design questions (cross-cutting)
+
+- **Preserve the public contract.** Whatever changes, keep: read-only systems
+  returning `Proposals`, per-component reducers over `Changes<C>`, default
+  strategy, despawn-before-reduce-before-spawn ordering, and "any `Any + Send +
+  Sync` is a component" with no `PartialEq`/registration tax. The storage is
+  `pub(crate)`; this is an internal rewrite, not an API change — by design.
+- **Where to stop.** D1 alone may buy enough for mid-size sims. D2 is the biggest
+  bang-for-buck (kills storage allocs + gives intra-type contiguity) without the
+  archetype complexity. D3 is only worth it for genuinely large-N,
+  iteration-bound consumers.
+- **Measurement first.** Any rung must be justified against a bench that models
+  the target workload — large-N, cheap-per-entity, iteration-heavy — which the
+  current suite (`conway_end_to_end`, `proposal_allocation_density`) only partly
+  covers. A "many dumb entities" bench should land *before* D2/D3 so the win is
+  measured, not assumed (mirrors the `migration/` why → results discipline).
+
+## Why shelved / when to promote
+
+No in-framework consumer is bottlenecked today. `evolution-simulation` runs at
+~1ms/step with a few hundred microbes (the per-phase `[step]` telemetry from
+feature 9), comfortably in the regime where per-entity logic hides the storage
+costs. The boxed map-of-maps was a deliberate trade: maximum flexibility and
+minimum surface (no archetype graph, no layout/`PartialEq` constraints) over
+iteration speed.
+
+Promote to `feature/N-<slug>/` when a concrete consumer hits the wall — a large-N
+(10⁴–10⁶), iteration-bound, memory-bandwidth-limited workload (a particle/agent
+sim, a big cellular grid). Start the promotion at **D1** (free), then **D2** (the
+high-value, API-invisible storage densification), and only reach for **D3** if a
+bench proves multi-component iteration locality is still the bottleneck.
+
+See also: `docs/feature/7-benchmarks/` (the bench harness + `proposal_allocation_density`),
+`docs/feature/8-per-entity-tracked-index/` (a prior targeted storage-cost fix),
+`docs/migration/1-parallelism-regression/` (rayon / allocator-contention context),
+`docs/idea/1-world-snapshot/`.
