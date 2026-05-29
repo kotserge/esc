@@ -40,3 +40,7 @@ harness = false
 [[bench]]
 name = "tracked_membership_churn"
 harness = false
+
+[[bench]]
+name = "component_scan"
+harness = false

@@ -75,3 +75,4 @@ build. It's a manual pre-commit step for changes likely to affect performance.
 | `spawn_despawn_churn`          | Despawn cost as a function of entity count × tracked-type count.               |
 | `proposal_allocation_density`  | Per-proposal cost across component sizes. Tests boxing-dominates hypothesis.   |
 | `tracked_membership_churn`     | Direct insert/remove churn cost with vs without tracking. Feature 8 index.     |
+| `component_scan`               | Query-scan + component read at N=1k/10k/100k (single & two columns). Iteration/locality baseline for idea 3. |

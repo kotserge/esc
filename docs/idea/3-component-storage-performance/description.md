@@ -83,6 +83,34 @@ Each rung is a separate, independently-shippable experiment. Earlier rungs are
 cheap and API-invisible; later rungs touch the storage model and the erased
 pipeline.
 
+### D0 — Measurement baseline (do this first)
+Before any change, land a bench that isolates the cost the storage rewrite
+targets, so each rung is measured rather than assumed.
+
+**Already covered — the write/allocation path (cost 1, D4):** `phase_step_baseline`
+(proposal→reduce→apply at N up to 10k) and `proposal_allocation_density`
+(per-`Set` boxing across payload sizes) exercise it and confirm the
+boxing-dominates hypothesis.
+
+**The gap — the read/iteration path (cost 2, what D2/D3 target):** no clean bench.
+`conway_end_to_end` iterates and reads at 10k, but it is a single fixed size and
+contaminated by user-side work (a per-tick `HashMap` rebuild + 8-neighbour
+counting), so it can neither isolate storage access nor show the scaling curve.
+
+**Add a `component_scan` bench** that scans a query and reads each matched entity's
+component(s) with trivial per-entity work (a field add), parameterized across N
+(1k / 10k / 100k) so the locality curve becomes visible as the working set spills
+L2/L3. Two shapes:
+- single-component scan (one column) — baseline iteration/read cost;
+- two-component scan (`with::<A>().with::<B>()`) — the multi-column locality cost
+  archetypes/D3 specifically attack.
+
+Iterate the query directly (not through `Schedule::step`) to isolate storage
+access from pipeline overhead. **Limitation:** criterion measures wall-clock, not
+cache-miss/allocation counts — for attribution run it under `perf stat` / `dhat`
+out of band; the committed bench stays criterion-only per `benches/README.md`.
+This is the "before" for D1–D4 and the regression guard afterward.
+
 ### D1 — Thread-caching global allocator (zero API change)
 Drop in `mimalloc` / `jemalloc` via `#[global_allocator]` (in the *consumer*, or
 behind a crate feature). Attacks cost (1) and the parallel allocator contention
@@ -162,9 +190,10 @@ iteration speed.
 
 Promote to `feature/N-<slug>/` when a concrete consumer hits the wall — a large-N
 (10⁴–10⁶), iteration-bound, memory-bandwidth-limited workload (a particle/agent
-sim, a big cellular grid). Start the promotion at **D1** (free), then **D2** (the
-high-value, API-invisible storage densification), and only reach for **D3** if a
-bench proves multi-component iteration locality is still the bottleneck.
+sim, a big cellular grid). Land **D0** first to establish the baseline, then start
+at **D1** (free), then **D2** (the high-value, API-invisible storage
+densification), and only reach for **D3** if the D0 bench proves multi-component
+iteration locality is still the bottleneck.
 
 See also: `docs/feature/7-benchmarks/` (the bench harness + `proposal_allocation_density`),
 `docs/feature/8-per-entity-tracked-index/` (a prior targeted storage-cost fix),
