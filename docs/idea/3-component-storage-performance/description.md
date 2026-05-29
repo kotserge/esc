@@ -145,6 +145,27 @@ directly, with no framework-API change. Open: make it a `esc` dev/bench feature
 only, or leave it entirely to consumers? Likely the latter — allocator choice is
 a binary-level decision, not a library's to impose.
 
+**Measured (mimalloc vs system, same machine/params, idea-3 branch):** −10–26 % on
+the write/allocation benches (`phase_step_baseline`, `proposal_allocation_density`;
+biggest at the highest allocation volume), and ~0 on the read-bound
+`component_scan` control. So the allocation-churn cost is real and ~10–26 % of the
+write path is recoverable allocator overhead. The win does *not* touch the
+read/iteration path — that's D2/D3.
+
+**Status — provisional bench scaffolding, do NOT land on `main` as-is.** The
+mimalloc wiring on this branch is an optional, off-by-default bench feature
+(`Cargo.toml` `[features] mimalloc`, the gated `#[global_allocator]` in
+`benches/common/mod.rs`, and `mod common;` in the write-path + control benches).
+It is kept **only** so we can re-measure D4's in-framework allocation reduction
+against the same allocator. It must not merge to `main` without further
+consideration: per the cost/benefit, D1 is the *smallest* win, on the *least
+important* axis, and the only rung needing a dependency **and** a consumer opt-in —
+so the likely resolution is to keep esc's production deps at `rayon` alone, drop
+the optional dep before any feature promotion, and instead document D1 as a
+one-line consumer recommendation (set a thread-caching allocator in the binary)
+while pursuing **D4** (same allocation win, in-framework, dependency-free, no
+opt-in) and **D2**.
+
 ### D2 — Store components inline in the per-type map (kill the storage box)
 Replace `HashMap<EntityId, Box<dyn Any>>` per type with a type-erased *dense*
 container that owns `C` values inline (e.g. a `Vec<C>` behind an erased vtable for
