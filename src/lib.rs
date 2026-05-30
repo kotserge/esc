@@ -9,6 +9,7 @@
 //! canonical one. Import the public API from the crate root or the [`prelude`].
 
 mod change_log;
+mod column;
 mod component;
 mod entity;
 mod erased;

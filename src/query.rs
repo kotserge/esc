@@ -155,7 +155,7 @@ impl<'w> IntoIterator for Query<'w> {
                 .filter_map(|type_id| world.column(type_id))
                 .min_by_key(|column| column.len())
             {
-                Some(column) => Box::new(column.keys().copied()),
+                Some(column) => Box::new(column.entities().iter().copied()),
                 None => Box::new(std::iter::empty()),
             }
         };
@@ -187,12 +187,12 @@ impl<'w> Iterator for QueryIter<'w> {
             let has_all = self.with.iter().all(|type_id| {
                 self.world
                     .column(type_id)
-                    .is_some_and(|column| column.contains_key(&entity))
+                    .is_some_and(|column| column.contains(entity))
             });
             let has_none = self.without.iter().all(|type_id| {
                 self.world
                     .column(type_id)
-                    .is_none_or(|column| !column.contains_key(&entity))
+                    .is_none_or(|column| !column.contains(entity))
             });
             let passes_events = self
                 .event_filters

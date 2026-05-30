@@ -2,13 +2,14 @@
 
 use crate::{
     change_log::{ChangeLog, PendingEvents},
+    column::{ErasedColumn, TypedColumn},
     component::{Component, ComponentBundle},
     entity::EntityId,
     erased::AnyComponent,
     query::Query,
     resource::{Resource, Resources},
 };
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 
 /// Tracks the resources mutably borrowed by the currently executing phase.
@@ -29,7 +30,7 @@ pub struct World {
     resources: Resources,
     next_id: u64,
     entities: HashSet<EntityId>,
-    pub(crate) columns: HashMap<TypeId, HashMap<EntityId, AnyComponent>>,
+    pub(crate) columns: HashMap<TypeId, Box<dyn ErasedColumn>>,
     pub(crate) locked: Option<LockedResources>,
     pub(crate) change_log: ChangeLog,
     pub(crate) tracked: HashSet<TypeId>,
@@ -128,7 +129,7 @@ impl World {
         // Without this, despawns of pre-tracked entities would silently drop their
         // `removed::<C>` events once `record_despawn_events` starts reading the index.
         if let Some(column) = self.columns.get(&type_id) {
-            let entities: Vec<EntityId> = column.keys().copied().collect();
+            let entities: Vec<EntityId> = column.entities().to_vec();
             for entity in entities {
                 self.entity_tracked_types
                     .entry(entity)
@@ -222,7 +223,7 @@ impl World {
     pub fn despawn(&mut self, entity: EntityId) {
         self.entities.remove(&entity);
         for column in self.columns.values_mut() {
-            column.remove(&entity);
+            column.remove(entity);
         }
         self.columns.retain(|_, column| !column.is_empty());
         // Drop the index entry. If record_despawn_events already drained it (apply-path
@@ -294,9 +295,11 @@ impl World {
         let previous = self
             .columns
             .entry(type_id)
-            .or_default()
-            .insert(entity, Box::new(component))
-            .map(|previous| *previous.downcast::<C>().unwrap());
+            .or_insert_with(|| Box::<TypedColumn<C>>::default())
+            .as_any_mut()
+            .downcast_mut::<TypedColumn<C>>()
+            .expect("BUG: column type mismatch")
+            .insert(entity, component);
         self.record_tracked_membership_add(type_id, entity);
         previous
     }
@@ -307,8 +310,10 @@ impl World {
         let removed = self
             .columns
             .get_mut(&type_id)?
-            .remove(&entity)
-            .map(|component| *component.downcast::<C>().unwrap());
+            .as_any_mut()
+            .downcast_mut::<TypedColumn<C>>()
+            .expect("BUG: column type mismatch")
+            .remove_typed(entity);
         if removed.is_some() {
             self.record_tracked_membership_remove(type_id, entity);
         }
@@ -319,7 +324,7 @@ impl World {
     pub fn get<C: Component>(&self, entity: EntityId) -> Option<&C> {
         self.columns
             .get(&TypeId::of::<C>())?
-            .get(&entity)?
+            .get_any(entity)?
             .downcast_ref::<C>()
     }
 
@@ -327,7 +332,7 @@ impl World {
     pub fn contains<C: Component>(&self, entity: EntityId) -> bool {
         self.columns
             .get(&TypeId::of::<C>())
-            .is_some_and(|column| column.contains_key(&entity))
+            .is_some_and(|column| column.contains(entity))
     }
 
     /// Starts a [`Query`] over this world.
@@ -335,16 +340,16 @@ impl World {
         Query::new(self)
     }
 
-    pub(crate) fn column(&self, type_id: &TypeId) -> Option<&HashMap<EntityId, AnyComponent>> {
-        self.columns.get(type_id)
+    pub(crate) fn column(&self, type_id: &TypeId) -> Option<&dyn ErasedColumn> {
+        self.columns.get(type_id).map(|column| column.as_ref())
     }
 
     pub(crate) fn raw_get_component(
         &self,
         type_id: &TypeId,
         entity: EntityId,
-    ) -> Option<&AnyComponent> {
-        self.columns.get(type_id)?.get(&entity)
+    ) -> Option<&(dyn Any + Send + Sync)> {
+        self.columns.get(type_id)?.get_any(entity)
     }
 
     pub(crate) fn raw_insert_component(
@@ -355,14 +360,14 @@ impl World {
     ) {
         self.columns
             .entry(type_id)
-            .or_default()
-            .insert(entity, value);
+            .or_insert_with(|| value.spawn_empty_column())
+            .insert_erased(entity, value);
         self.record_tracked_membership_add(type_id, entity);
     }
 
     pub(crate) fn raw_remove_component(&mut self, type_id: TypeId, entity: EntityId) {
         if let Some(column) = self.columns.get_mut(&type_id)
-            && column.remove(&entity).is_some()
+            && column.remove(entity)
         {
             self.record_tracked_membership_remove(type_id, entity);
         }

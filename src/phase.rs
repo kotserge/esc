@@ -41,7 +41,7 @@ pub enum DefaultStrategy {
 impl DefaultStrategy {
     fn reduce(
         self,
-        _current: Option<&AnyComponent>,
+        _current: Option<&(dyn Any + Send + Sync)>,
         mut changes: Vec<ErasedChange>,
     ) -> Option<AnyComponent> {
         match self {
@@ -377,7 +377,7 @@ impl Phase {
             let was_present = world
                 .columns
                 .get(&type_id)
-                .is_some_and(|c| c.contains_key(&entity));
+                .is_some_and(|c| c.contains(entity));
             match next {
                 Some(value) => {
                     world.raw_insert_component(type_id, entity, value);
