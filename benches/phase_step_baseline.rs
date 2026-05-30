@@ -1,9 +1,6 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use esc::prelude::*;
 
-// Optional mimalloc global allocator (idea-3 D1), gated by the `mimalloc` feature.
-mod common;
-
 #[derive(Clone, Copy)]
 struct Marker;
 

@@ -5,21 +5,9 @@ edition = "2024"
 
 [dependencies]
 rayon = "1"
-# Bench-only, opt-in: a thread-caching allocator for the idea-3 D1 comparison.
-# The library never installs a `#[global_allocator]` (that is a binary-level
-# choice for consumers); this dep only feeds the gated allocator the bench
-# binaries install under `--features mimalloc`. Not for production use.
-# PROVISIONAL (idea/3 branch only): kept to measure D4; do NOT land on `main`
-# without further consideration — see docs/idea/3-component-storage-performance.
-mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
-
-[features]
-# Bench-only: install mimalloc as the global allocator in the bench binaries so
-# the allocation-heavy benches can be re-run for the idea-3 D1 measurement.
-mimalloc = ["dep:mimalloc"]
 
 [[bench]]
 name = "phase_step_baseline"

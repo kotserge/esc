@@ -7,8 +7,9 @@ sub-folder here with research → plan → results). Net result vs the original 
 map-of-maps: single-component scan **−86 %** (~12 ns/entity), two-component scan
 **−71 %**, spawn/despawn + membership churn **parity-to-better**, write/alloc
 **−23…−46 %**, `conway` **−38 %** — with **no public API change**, the
-"any `Any + Send + Sync` is a component" ergonomics intact, and `rayon` still the
-only production dependency. The D1 `mimalloc` knob stays bench-only. **Not yet
+"any `Any + Send + Sync` is a component" ergonomics intact, and `rayon` the only
+production dependency (the provisional D1 `mimalloc` bench knob has been dropped now
+that it has served its measurement purpose; see the D1 Status below). **Not yet
 merged to `main`** — held pending review (the branch's standing posture). The gated
 D4 follow-ons (`Changes<C>` inline, single-`Set` fast path) were deliberately not
 pursued; the per-`Set` proposal/reducer boxes are the documented dep-free floor.
@@ -166,19 +167,17 @@ biggest at the highest allocation volume), and ~0 on the read-bound
 write path is recoverable allocator overhead. The win does *not* touch the
 read/iteration path — that's D2/D3.
 
-**Status — provisional bench scaffolding, do NOT land on `main` as-is.** The
-mimalloc wiring on this branch is an optional, off-by-default bench feature
-(`Cargo.toml` `[features] mimalloc`, the gated `#[global_allocator]` in
-`benches/common/mod.rs`, and `mod common;` in the write-path + control benches).
-It is kept **only** so we can re-measure D4's in-framework allocation reduction
-against the same allocator. It must not merge to `main` without further
-consideration: per the cost/benefit, D1 is the *smallest* win, on the *least
-important* axis, and the only rung needing a dependency **and** a consumer opt-in —
-so the likely resolution is to keep esc's production deps at `rayon` alone, drop
-the optional dep before any feature promotion, and instead document D1 as a
-one-line consumer recommendation (set a thread-caching allocator in the binary)
-while pursuing **D4** (same allocation win, in-framework, dependency-free, no
-opt-in) and **D2**.
+**Status — resolved (2026-05-30): the mimalloc wiring has been dropped.** It was an
+optional, off-by-default bench feature kept only to measure the allocator headroom
+through D2–D4; once D4 closed the allocator gap on the representative write bench
+(`d4-pipeline-allocation/results.md`), it had served its purpose. The optional
+dep, the `[features] mimalloc`, `benches/common/mod.rs`, and the `mod common;`
+lines were removed, so **`rayon` is again the only production dependency**. The
+finding stands as a **consumer recommendation**: a consumer that is allocation-bound
+can set a thread-caching global allocator (mimalloc/jemalloc) in its *own* binary;
+esc does not impose one. (D1 was the smallest win on the least-important axis, and
+the only rung that would have needed a dependency — so dependency-free D4 carried
+the in-framework allocation win instead.)
 
 ### D2 — Store components inline in the per-type map (kill the storage box)
 Replace `HashMap<EntityId, Box<dyn Any>>` per type with a type-erased *dense*
