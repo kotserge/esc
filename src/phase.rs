@@ -13,7 +13,8 @@ use crate::{
     component::{Component, ComponentBundle},
     entity::EntityId,
     erased::{
-        AnyComponent, Erased, ErasedChange, ErasedMutSystem, ErasedReducer, IntoErasedMutSystem,
+        AnyComponent, Erased, ErasedChange, ErasedChanges, ErasedMutSystem, ErasedReducer,
+        IntoErasedMutSystem,
     },
     proposal::{Proposal, ProposalKind, Proposals},
     reducer::Reducer,
@@ -42,10 +43,10 @@ impl DefaultStrategy {
     fn reduce(
         self,
         _current: Option<&(dyn Any + Send + Sync)>,
-        mut changes: Vec<ErasedChange>,
+        changes: ErasedChanges,
     ) -> Option<AnyComponent> {
         match self {
-            DefaultStrategy::LastWriteWins => match changes.pop()? {
+            DefaultStrategy::LastWriteWins => match changes.into_last()? {
                 ErasedChange::Set(value) => Some(value),
                 ErasedChange::Remove => None,
             },
@@ -305,7 +306,11 @@ impl Phase {
             Err(payload) => resume_unwind(payload),
         };
 
-        let mut by_component: HashMap<(TypeId, EntityId), Vec<ErasedChange>> = HashMap::new();
+        // Pre-size by_component from the proposal count (an upper bound on the group
+        // count) so the map never grows/rehashes mid-build (idea-3 D4 D1b).
+        let total_proposals: usize = batches.iter().map(Proposals::len).sum();
+        let mut by_component: HashMap<(TypeId, EntityId), ErasedChanges> =
+            HashMap::with_capacity(total_proposals);
         let mut spawns: Vec<ComponentBundle> = Vec::new();
         let mut despawns: HashSet<EntityId> = HashSet::new();
         let mut proposals = 0usize;
@@ -408,7 +413,7 @@ impl Phase {
 fn dispatch_reducer(
     type_id: TypeId,
     entity: EntityId,
-    changes: Vec<ErasedChange>,
+    changes: ErasedChanges,
     world: &World,
     phase_name: &str,
     reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,
@@ -488,7 +493,7 @@ fn run_systems_parallel(
 /// returns the resolved values in arbitrary order (apply does not depend on order).
 /// Re-raises the first panic after the join.
 fn run_reduce_parallel(
-    groups: Vec<((TypeId, EntityId), Vec<ErasedChange>)>,
+    groups: Vec<((TypeId, EntityId), ErasedChanges)>,
     world: &World,
     phase_name: &str,
     reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,

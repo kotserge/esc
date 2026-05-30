@@ -50,12 +50,80 @@ pub(crate) enum ErasedChange {
     Remove,
 }
 
+/// The erased changes bucketed for one `(component, entity)` group, with the common
+/// single-change case stored inline (idea-3 D4): a group almost always holds exactly
+/// one change, so a `Vec` per group is one needless heap allocation. Spills to a
+/// `Vec` only at 2+ changes (multiple systems writing the same pair). Push order is
+/// preserved so `LastWriteWins` (via [`into_last`](Self::into_last)) and any
+/// order-sensitive-but-commutative reducer see the same sequence a `Vec` would.
+#[derive(Default)]
+pub(crate) enum ErasedChanges {
+    #[default]
+    Empty,
+    One(ErasedChange),
+    Many(Vec<ErasedChange>),
+}
+
+impl ErasedChanges {
+    /// Appends a change, preserving order and spilling to a `Vec` at 2+.
+    pub(crate) fn push(&mut self, change: ErasedChange) {
+        *self = match std::mem::replace(self, ErasedChanges::Empty) {
+            ErasedChanges::Empty => ErasedChanges::One(change),
+            ErasedChanges::One(prev) => ErasedChanges::Many(vec![prev, change]),
+            ErasedChanges::Many(mut v) => {
+                v.push(change);
+                ErasedChanges::Many(v)
+            }
+        };
+    }
+
+    /// The last-pushed change (the `LastWriteWins` pick), consuming the bag.
+    pub(crate) fn into_last(self) -> Option<ErasedChange> {
+        match self {
+            ErasedChanges::Empty => None,
+            ErasedChanges::One(c) => Some(c),
+            ErasedChanges::Many(mut v) => v.pop(),
+        }
+    }
+}
+
+/// Owned iterator over [`ErasedChanges`], in push order, allocation-free for the
+/// `Empty` / `One` cases.
+pub(crate) enum ErasedChangesIter {
+    Empty,
+    One(Option<ErasedChange>),
+    Many(std::vec::IntoIter<ErasedChange>),
+}
+
+impl Iterator for ErasedChangesIter {
+    type Item = ErasedChange;
+    fn next(&mut self) -> Option<ErasedChange> {
+        match self {
+            ErasedChangesIter::Empty => None,
+            ErasedChangesIter::One(slot) => slot.take(),
+            ErasedChangesIter::Many(it) => it.next(),
+        }
+    }
+}
+
+impl IntoIterator for ErasedChanges {
+    type Item = ErasedChange;
+    type IntoIter = ErasedChangesIter;
+    fn into_iter(self) -> ErasedChangesIter {
+        match self {
+            ErasedChanges::Empty => ErasedChangesIter::Empty,
+            ErasedChanges::One(c) => ErasedChangesIter::One(Some(c)),
+            ErasedChanges::Many(v) => ErasedChangesIter::Many(v.into_iter()),
+        }
+    }
+}
+
 /// A [`Reducer`] callable without knowing the component type it reduces.
 pub(crate) trait ErasedReducer: Send + Sync {
     fn reduce(
         &self,
         current: Option<&(dyn Any + Send + Sync)>,
-        changes: Vec<ErasedChange>,
+        changes: ErasedChanges,
     ) -> Option<AnyComponent>;
 }
 
@@ -78,7 +146,7 @@ impl<C: Component, R: Reducer<C>> ErasedReducer for Erased<C, R> {
     fn reduce(
         &self,
         current: Option<&(dyn Any + Send + Sync)>,
-        changes: Vec<ErasedChange>,
+        changes: ErasedChanges,
     ) -> Option<AnyComponent> {
         let current = current.and_then(|erased| erased.downcast_ref::<C>());
         let typed_changes: Changes<C> = changes
@@ -462,5 +530,67 @@ where
 {
     fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
         Arc::new(ErasedMut4::<R1, R2, R3, R4, F>::new(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(n: u64) -> ErasedChange {
+        ErasedChange::Set(Box::new(n))
+    }
+
+    /// The `u64` payload of a `Set`, or `None` for a `Remove` — for order checks.
+    fn val(change: ErasedChange) -> Option<u64> {
+        match change {
+            ErasedChange::Set(b) => Some(*b.into_any().downcast::<u64>().unwrap()),
+            ErasedChange::Remove => None,
+        }
+    }
+
+    #[test]
+    fn empty_is_inert() {
+        assert!(ErasedChanges::Empty.into_iter().next().is_none());
+        assert!(ErasedChanges::Empty.into_last().is_none());
+    }
+
+    #[test]
+    fn push_stays_inline_for_one_and_spills_in_order() {
+        let mut c = ErasedChanges::default();
+        c.push(set(1));
+        assert!(
+            matches!(c, ErasedChanges::One(_)),
+            "single change stays inline"
+        );
+        assert_eq!(c.into_iter().map(val).collect::<Vec<_>>(), vec![Some(1)]);
+
+        let mut c = ErasedChanges::default();
+        c.push(set(1));
+        c.push(ErasedChange::Remove);
+        c.push(set(3));
+        assert!(
+            matches!(c, ErasedChanges::Many(_)),
+            "2+ changes spill to a Vec"
+        );
+        // Iteration preserves push order (so order-sensitive reducers see the same
+        // sequence a Vec would have given).
+        assert_eq!(
+            c.into_iter().map(val).collect::<Vec<_>>(),
+            vec![Some(1), None, Some(3)]
+        );
+    }
+
+    #[test]
+    fn into_last_returns_the_last_pushed() {
+        let mut c = ErasedChanges::default();
+        c.push(set(9));
+        assert_eq!(val(c.into_last().unwrap()), Some(9));
+
+        let mut c = ErasedChanges::default();
+        c.push(set(1));
+        c.push(set(2));
+        c.push(ErasedChange::Remove);
+        assert!(matches!(c.into_last(), Some(ErasedChange::Remove)));
     }
 }
