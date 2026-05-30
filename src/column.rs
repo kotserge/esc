@@ -40,6 +40,14 @@ pub(crate) trait ErasedColumn: Send + Sync {
     /// Borrows `entity`'s value as `&dyn Any`, or `None` if absent.
     fn get_any(&self, entity: EntityId) -> Option<&(dyn Any + Send + Sync)>;
 
+    /// Borrows the value at dense position `index` as `&dyn Any`.
+    ///
+    /// For the query dense-iteration fast path (idea-3 D2b): when iterating a
+    /// column the dense slot is already known, so this skips the `EntityId → slot`
+    /// hash that [`get_any`](Self::get_any) performs. Panics if `index` is out of
+    /// range — only ever called with a position the iterator just produced.
+    fn get_any_at(&self, index: usize) -> &(dyn Any + Send + Sync);
+
     /// A mutable `dyn Any` view of the whole column, so the `C`-aware
     /// `World::insert` / `World::remove` can downcast back to `TypedColumn<C>` and
     /// use the typed, previous-value-returning paths without re-boxing.
@@ -135,6 +143,10 @@ impl<C: Component> ErasedColumn for TypedColumn<C> {
         self.get(entity).map(|c| c as &(dyn Any + Send + Sync))
     }
 
+    fn get_any_at(&self, index: usize) -> &(dyn Any + Send + Sync) {
+        &self.dense[index] as &(dyn Any + Send + Sync)
+    }
+
     fn as_any_mut(&mut self) -> &mut (dyn Any + Send + Sync) {
         self
     }
@@ -199,6 +211,21 @@ mod tests {
         // Removing the moved element afterward still resolves.
         assert_eq!(col.remove_typed(eid(3)), Some(Pos(30)));
         assert_eq!(col.len(), 1);
+    }
+
+    #[test]
+    fn get_any_at_matches_get_any_after_swap_remove() {
+        let mut col = TypedColumn::<Pos>::default();
+        for i in 1u64..=4 {
+            col.insert(eid(i), Pos(i as i64 * 10));
+        }
+        col.remove_typed(eid(2)); // swap_remove: the last element moves into slot 1
+        let ids = col.entities().to_vec();
+        for (pos, &e) in ids.iter().enumerate() {
+            let via_pos = col.get_any_at(pos).downcast_ref::<Pos>();
+            let via_id = col.get_any(e).unwrap().downcast_ref::<Pos>();
+            assert_eq!(via_pos, via_id);
+        }
     }
 
     #[test]

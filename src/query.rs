@@ -2,6 +2,7 @@
 
 use crate::{
     change_log::ChangeLogBuffer,
+    column::ErasedColumn,
     component::Component,
     entity::EntityId,
     world::{World, assert_tracked},
@@ -147,16 +148,20 @@ impl<'w> IntoIterator for Query<'w> {
             event_filters,
         } = self;
 
-        let candidates: Box<dyn Iterator<Item = EntityId> + 'w> = if with.is_empty() {
-            Box::new(world.entities())
+        let candidates = if with.is_empty() {
+            Candidates::All(Box::new(world.entities()))
         } else {
             match with
                 .iter()
-                .filter_map(|type_id| world.column(type_id))
-                .min_by_key(|column| column.len())
+                .filter_map(|type_id| world.column(type_id).map(|column| (*type_id, column)))
+                .min_by_key(|(_, column)| column.len())
             {
-                Some(column) => Box::new(column.entities().iter().copied()),
-                None => Box::new(std::iter::empty()),
+                Some((type_id, column)) => Candidates::Column {
+                    column,
+                    type_id,
+                    pos: 0,
+                },
+                None => Candidates::All(Box::new(std::iter::empty())),
             }
         };
 
@@ -170,42 +175,93 @@ impl<'w> IntoIterator for Query<'w> {
     }
 }
 
+/// The candidate set a [`QueryIter`] walks.
+///
+/// `All` (no `with` filter) iterates every live entity by id. `Column` walks the
+/// smallest matching `with` column by **dense position**, so the slot is known when
+/// the view is yielded — that is what lets [`EntityView::get`] of the candidate type
+/// skip the `EntityId → slot` hash (idea-3 D2b).
+enum Candidates<'w> {
+    All(Box<dyn Iterator<Item = EntityId> + 'w>),
+    Column {
+        column: &'w dyn ErasedColumn,
+        type_id: TypeId,
+        pos: usize,
+    },
+}
+
 /// Iterator over the entities matched by a [`Query`].
 pub struct QueryIter<'w> {
     world: &'w World,
     with: Vec<TypeId>,
     without: Vec<TypeId>,
     event_filters: Vec<EventFilter>,
-    candidates: Box<dyn Iterator<Item = EntityId> + 'w>,
+    candidates: Candidates<'w>,
 }
 
 impl<'w> Iterator for QueryIter<'w> {
     type Item = EntityView<'w>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        for entity in self.candidates.by_ref() {
-            let has_all = self.with.iter().all(|type_id| {
-                self.world
-                    .column(type_id)
-                    .is_some_and(|column| column.contains(entity))
-            });
-            let has_none = self.without.iter().all(|type_id| {
-                self.world
-                    .column(type_id)
-                    .is_none_or(|column| !column.contains(entity))
-            });
-            let passes_events = self
-                .event_filters
-                .iter()
-                .all(|filter| event_filter_matches(self.world, *filter, entity));
-            if has_all && has_none && passes_events {
+        loop {
+            // Pull the next candidate (and its dense-slot hint) first, so the
+            // `&mut candidates` borrow is released before the `&self` filter check.
+            let (entity, candidate) = match &mut self.candidates {
+                Candidates::All(iter) => (iter.next()?, None),
+                Candidates::Column {
+                    column,
+                    type_id,
+                    pos,
+                } => {
+                    let column: &'w dyn ErasedColumn = *column;
+                    let entities = column.entities();
+                    if *pos >= entities.len() {
+                        return None;
+                    }
+                    let index = *pos;
+                    *pos += 1;
+                    let hint = CandidateHint {
+                        type_id: *type_id,
+                        column,
+                        index,
+                    };
+                    (entities[index], Some(hint))
+                }
+            };
+            if self.passes(entity, candidate.map(|h| h.type_id)) {
                 return Some(EntityView {
                     id: entity,
                     world: self.world,
+                    candidate,
                 });
             }
         }
-        None
+    }
+}
+
+impl<'w> QueryIter<'w> {
+    /// Whether `entity` satisfies the `with` / `without` / event filters.
+    ///
+    /// `candidate_type`, when set, is the candidate column's type — already known
+    /// present on every candidate, so it is skipped in the `with` check.
+    fn passes(&self, entity: EntityId, candidate_type: Option<TypeId>) -> bool {
+        let has_all = self.with.iter().all(|type_id| {
+            Some(*type_id) == candidate_type
+                || self
+                    .world
+                    .column(type_id)
+                    .is_some_and(|column| column.contains(entity))
+        });
+        let has_none = self.without.iter().all(|type_id| {
+            self.world
+                .column(type_id)
+                .is_none_or(|column| !column.contains(entity))
+        });
+        let passes_events = self
+            .event_filters
+            .iter()
+            .all(|filter| event_filter_matches(self.world, *filter, entity));
+        has_all && has_none && passes_events
     }
 }
 
@@ -244,6 +300,19 @@ enum EventKind {
 pub struct EntityView<'w> {
     id: EntityId,
     world: &'w World,
+    /// Set when this view came from a `with`-column candidate scan: the candidate
+    /// column and the dense slot the entity was yielded from. Lets
+    /// [`get`](Self::get) of the candidate type read `dense[index]` directly instead
+    /// of hashing (idea-3 D2b).
+    candidate: Option<CandidateHint<'w>>,
+}
+
+/// The candidate column + dense slot an [`EntityView`] was produced from.
+#[derive(Clone, Copy)]
+struct CandidateHint<'w> {
+    type_id: TypeId,
+    column: &'w dyn ErasedColumn,
+    index: usize,
 }
 
 impl<'w> EntityView<'w> {
@@ -253,6 +322,13 @@ impl<'w> EntityView<'w> {
     }
     /// Borrows component `C`, or `None` if the entity lacks it.
     pub fn get<C: Component>(&self) -> Option<&C> {
+        if let Some(hint) = &self.candidate
+            && hint.type_id == TypeId::of::<C>()
+        {
+            // Candidate type during a column scan: the dense slot is already known,
+            // so read it directly and skip the `EntityId → slot` hash.
+            return hint.column.get_any_at(hint.index).downcast_ref::<C>();
+        }
         self.world.get::<C>(self.id)
     }
     /// Whether the entity has component `C`.

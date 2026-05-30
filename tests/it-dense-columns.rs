@@ -176,3 +176,72 @@ fn lifecycle_events_survive_swap_remove_despawn() {
     assert_eq!(world.get::<Position>(a), Some(&Position(1)));
     assert_eq!(world.get::<Position>(c), Some(&Position(3)));
 }
+
+// --- D2b: dense-iteration query fast path ---
+// `EntityView::get::<C>()` reads the candidate column's value from the known dense
+// slot instead of hashing. These pin that the fast path is invisible.
+
+#[test]
+fn dense_iteration_fast_path_matches_world_get_after_churn() {
+    let mut world = World::new();
+    let ids: Vec<EntityId> = (0i64..6)
+        .map(|i| world.spawn(ComponentBundle::new().with(Position(i * 10))))
+        .collect();
+
+    // Despawn two non-last entities to shuffle the dense order via swap_remove.
+    let (drop_a, drop_b) = (ids[1], ids[3]);
+    let despawn = move |_w: &World| {
+        Proposals::from_iter([Proposal::despawn(drop_a), Proposal::despawn(drop_b)])
+    };
+    let schedule = Schedule::new().with_phase(Phase::new("p").with_system(despawn));
+    schedule.step(&mut world);
+
+    let mut seen = 0;
+    for view in world.query().with::<Position>() {
+        // Fast path (candidate type, dense slot) must equal the hash path and be present.
+        let fast = view.get::<Position>();
+        let slow = world.get::<Position>(view.id());
+        assert!(fast.is_some());
+        assert_eq!(fast, slow);
+        seen += 1;
+    }
+    assert_eq!(seen, 4); // 6 spawned − 2 despawned
+}
+
+#[test]
+fn two_component_query_reads_candidate_and_noncandidate() {
+    let mut world = World::new();
+    for i in 0i64..4 {
+        world.spawn(
+            ComponentBundle::new()
+                .with(Position(i * 10))
+                .with(Velocity(i + 1)),
+        );
+    }
+    // One of Position/Velocity is the candidate (fast dense read); the other goes
+    // through the fallback hash path. Both must be correct.
+    for view in world.query().with::<Position>().with::<Velocity>() {
+        let p = view.get::<Position>().expect("has Position");
+        let v = view.get::<Velocity>().expect("has Velocity");
+        assert_eq!(Some(p), world.get::<Position>(view.id()));
+        assert_eq!(Some(v), world.get::<Velocity>(view.id()));
+    }
+}
+
+#[test]
+fn no_with_query_get_uses_fallback() {
+    let mut world = World::new();
+    let a = world.spawn(ComponentBundle::new().with(Position(7)));
+    world.spawn(ComponentBundle::new().with(Velocity(9)));
+
+    // A `without`-only query has no candidate column, so the view's hint is `None`
+    // and `get` must still resolve via the fallback hash path.
+    let mut found_a = false;
+    for view in world.query().without::<Velocity>() {
+        if view.id() == a {
+            assert_eq!(view.get::<Position>(), Some(&Position(7)));
+            found_a = true;
+        }
+    }
+    assert!(found_a);
+}
