@@ -104,3 +104,38 @@ A rigorous re-measure would interleave the two configs (system, mimalloc, system
 to cancel drift; the read control standing in as the drift baseline is sufficient for
 the conclusion here (headroom closed except the box floor), which is why the knob was
 dropped rather than kept.
+
+### Interleaved confirmation — alloc benches
+
+The above used the read control as a drift proxy. To confirm directly, the two
+alloc benches were re-run **interleaved** — three rounds of `system, mimalloc` —
+so drift is shared by both arms; the per-config means are then averaged (within-
+config round spread was ~2 %, drift was small this session). Drift-canceled
+mimalloc-vs-system gap (− = mimalloc faster):
+
+| bench                              | system    | mimalloc  | gap     |
+|------------------------------------|----------:|----------:|--------:|
+| phase_step_baseline / 100          |  13.70 µs |  13.82 µs | +0.9 %  |
+| phase_step_baseline / 1 000        |  138.4 µs |  137.2 µs | −0.9 %  |
+| phase_step_baseline / 10 000       |  1.527 ms |  1.529 ms | +0.1 %  |
+| proposal_allocation / marker_0B    |  139.1 µs |  138.7 µs | −0.3 %  |
+| proposal_allocation / small_8B     |  180.6 µs |  156.8 µs | **−13.2 %** |
+| proposal_allocation / medium_64B   |  193.4 µs |  167.9 µs | **−13.2 %** |
+
+This **confirms and sharpens** the body:
+
+- **`phase_step_baseline` is genuinely flat (~0 %)** with vs without mimalloc — the
+  earlier batched "mimalloc 5–7 % *slower*" was drift. No allocator headroom on the
+  representative write bench.
+- **`proposal_allocation_density` splits by payload**: the **`marker_0B` (ZST) case
+  is ~0 %** — `Box::new(ZST)` doesn't heap-allocate, so there's nothing for the
+  allocator to recover — while the real-payload `small_8B` / `medium_64B` cases show
+  a clean, consistent **~13 %** mimalloc edge. That ~13 % is precisely the per-`Set`
+  **proposal box (#1) + reducer-output box (#4)** floor, now isolated (the batched
+  run's noisy 10–18 % tightens to ~13 %, and the ZST result pins the mechanism: the
+  edge is the *boxes*, not the bucketing D4 already removed).
+
+Verdict unchanged: the only allocator-recoverable headroom left is the per-`Set`
+box floor on real payloads (~13 % on a pure-`Set` micro-loop, ~0 % on representative
+workloads), which is dep-free-irreducible without an arena or typed channels. The
+knob was rightly dropped.
