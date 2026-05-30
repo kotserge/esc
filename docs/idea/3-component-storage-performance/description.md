@@ -183,6 +183,17 @@ Open questions:
 - Keep the "any `Any + Send + Sync` is a component" ergonomics — no `PartialEq`,
   no registration. A manual-vtable column can preserve that.
 
+**Worked + measured** in `d2-dense-component-columns/` (D2a, storage-only):
+landed dense `TypedColumn<C>` behind an `ErasedColumn` trait with no public-API
+change. Result was a **tradeoff, not a pure win** — read/iteration at scale
+improved (`component_scan` single 100k −9 %, two 100k −14 %; `conway` −4 %) but
+spawn/despawn + membership *churn* regressed ~11–23 % (each removal now does a
+`swap_remove` + an index fix-up, a second hash vs the old single `HashMap::remove`;
+the downcast also moved to write-time). The set pipeline stayed flat (its boxing is
+D4). See `d2-dense-component-columns/results.md`. This makes **D3** (sparse-set
+index — kills the slot hash *and* the fix-up hash) at least as motivated as the
+single-column dense-iteration fast path (D2b); both remain open.
+
 ### D3 — Sparse-set or archetype columns (kill the per-entity hash too)
 Go to dense contiguous arrays indexed via a sparse-set (`EntityId → dense index`,
 `dense → EntityId`) per component type, or full archetypes (entities grouped by
