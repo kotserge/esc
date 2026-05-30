@@ -190,9 +190,19 @@ improved (`component_scan` single 100k −9 %, two 100k −14 %; `conway` −4 %
 spawn/despawn + membership *churn* regressed ~11–23 % (each removal now does a
 `swap_remove` + an index fix-up, a second hash vs the old single `HashMap::remove`;
 the downcast also moved to write-time). The set pipeline stayed flat (its boxing is
-D4). See `d2-dense-component-columns/results.md`. This makes **D3** (sparse-set
-index — kills the slot hash *and* the fix-up hash) at least as motivated as the
-single-column dense-iteration fast path (D2b); both remain open.
+D4). See `d2-dense-component-columns/results.md`.
+
+**Then D2b** (`d2b-dense-iteration-query/`) added the single-column dense-iteration
+fast path: iterate the candidate column by dense position and let
+`EntityView::get` of the candidate type read `dense[slot]` directly instead of
+hashing. This was a **large, clean read win** — `component_scan/single` dropped
+~85 % to **~11 ns/entity** (hash-free, the dense-array ideal; ~7–10× faster than
+the original boxed store), and `component_scan/two` dropped ~40 % (candidate column
+hash-free; the *other* column still hashes). No churn impact (read-only). See
+`d2b-dense-iteration-query/results.md`. The two remaining costs — the
+non-candidate column's hash in multi-component scans, and the D2a churn regression
+(remove-path slot hash + fix-up hash) — both point at **D3**, which makes *every*
+column's slot lookup O(1) hash-free.
 
 ### D3 — Sparse-set or archetype columns (kill the per-entity hash too)
 Go to dense contiguous arrays indexed via a sparse-set (`EntityId → dense index`,
