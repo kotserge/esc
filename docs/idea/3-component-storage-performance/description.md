@@ -267,6 +267,20 @@ channels). D2 (`Changes<C>` inline) and D3 (single-`Set` fast path) were **not
 pursued** — the gated measurement showed the gap already closed on representative
 workloads. See `d4-pipeline-allocation/results.md`.
 
+### D5 — Write pipeline at scale (many entities × many components)
+Captured + **attributed**, not yet worked (`d5-write-pipeline-at-scale/`). The
+`composition_step/full` bench showed per-set write cost ballooning ~4.5× with the
+total set count `T = N·M`. A dep-free counting-allocator harness
+(`examples/write_path_attribution.rs`) pinned the cause: **allocation is exactly 1
+per set and flat** (D4's box floor), while **per-set wall-clock tracks `T`
+regardless of the N/M split** — cache misses on the O(`T`) per-step
+`by_component: HashMap<(TypeId, EntityId), …>`, not allocation. The highest-leverage
+fix (dep-free, API-preserving) is to **drop the global map and route writes through
+the per-type columns' sparse index** (array lookups, no hash); arena boxing,
+typed command buffers, and parallel-apply are the further rungs. Shelved until a
+consumer writes at `10⁴–10⁶` entities × several components per tick; the composition
+benches + harness are its before/after gate. See `d5-write-pipeline-at-scale/`.
+
 ## Open design questions (cross-cutting)
 
 - **Preserve the public contract.** Whatever changes, keep: read-only systems
