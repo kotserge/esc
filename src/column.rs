@@ -168,8 +168,8 @@ impl<C: Component> ErasedColumn for TypedColumn<C> {
 mod tests {
     use super::*;
 
-    fn eid(n: u64) -> EntityId {
-        EntityId(n)
+    fn eid(n: u32) -> EntityId {
+        EntityId::new(n, 0)
     }
 
     #[derive(Debug, PartialEq)]
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn swap_remove_fixes_moved_index() {
         let mut col = TypedColumn::<Pos>::default();
-        for i in 1u64..=3 {
+        for i in 1u32..=3 {
             col.insert(eid(i), Pos(i as i64 * 10));
         }
         // Remove a non-last element; the last (entity 3) swaps into its slot.
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn get_any_at_matches_get_any_after_swap_remove() {
         let mut col = TypedColumn::<Pos>::default();
-        for i in 1u64..=4 {
+        for i in 1u32..=4 {
             col.insert(eid(i), Pos(i as i64 * 10));
         }
         col.remove_typed(eid(2)); // swap_remove: the last element moves into slot 1

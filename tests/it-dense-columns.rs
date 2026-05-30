@@ -245,3 +245,50 @@ fn no_with_query_get_uses_fallback() {
     }
     assert!(found_a);
 }
+
+// --- D3: generational entity ids + index recycling ---
+
+#[test]
+fn despawned_index_is_reused_with_a_distinct_generation() {
+    let mut world = World::new();
+    let a = world.spawn(ComponentBundle::new().with(Position(1)));
+    world.despawn(a);
+    // The freed index is reused by the next spawn, but with a bumped generation, so
+    // the ids differ and the stale `a` is rejected everywhere.
+    let b = world.spawn(ComponentBundle::new().with(Position(2)));
+
+    assert_ne!(a, b);
+    assert!(!world.exists(a), "stale id is not live");
+    assert!(world.exists(b));
+    assert_eq!(world.get::<Position>(a), None, "stale id reads nothing");
+    assert_eq!(
+        world.get::<Position>(b),
+        Some(&Position(2)),
+        "reused entity is intact, not aliased by the stale id"
+    );
+
+    // The stale id never matches a query, the reused one does.
+    let matched: Vec<EntityId> = world
+        .query()
+        .with::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    assert_eq!(matched, vec![b]);
+}
+
+#[test]
+fn double_despawn_is_a_noop_and_does_not_corrupt_reuse() {
+    let mut world = World::new();
+    let a = world.spawn(ComponentBundle::new().with(Position(1)));
+    world.despawn(a);
+    world.despawn(a); // second despawn of a stale id must not re-free the index
+
+    // If the index had been freed twice, the next two spawns could collide on it.
+    let b = world.spawn(ComponentBundle::new().with(Position(2)));
+    let c = world.spawn(ComponentBundle::new().with(Position(3)));
+    assert_ne!(b, c);
+    assert_eq!(world.get::<Position>(b), Some(&Position(2)));
+    assert_eq!(world.get::<Position>(c), Some(&Position(3)));
+    assert_eq!(world.entities().count(), 2);
+}

@@ -28,7 +28,11 @@ pub(crate) struct LockedResources {
 #[derive(Default)]
 pub struct World {
     resources: Resources,
-    next_id: u64,
+    // Generational entity-id allocation: `generations[i]` is the current generation
+    // for index `i`; `free_indices` holds indices freed by despawn, available for
+    // reuse. Liveness itself stays in `entities`.
+    generations: Vec<u32>,
+    free_indices: Vec<u32>,
     entities: HashSet<EntityId>,
     pub(crate) columns: HashMap<TypeId, Box<dyn ErasedColumn>>,
     pub(crate) locked: Option<LockedResources>,
@@ -220,8 +224,16 @@ impl World {
     }
 
     /// Removes `entity` along with all of its components.
+    ///
+    /// Recycles the entity's index for reuse with a bumped generation. A stale copy
+    /// of `entity` held past this call never aliases the next occupant of the index
+    /// (its generation no longer matches). Despawning an id that is not live — a
+    /// stale id, or a second despawn — is a no-op (and must be, so the index is not
+    /// freed twice).
     pub fn despawn(&mut self, entity: EntityId) {
-        self.entities.remove(&entity);
+        if !self.entities.remove(&entity) {
+            return;
+        }
         for column in self.columns.values_mut() {
             column.remove(entity);
         }
@@ -229,6 +241,11 @@ impl World {
         // Drop the index entry. If record_despawn_events already drained it (apply-path
         // case), this is a no-op HashMap::remove on the absent key.
         let _ = self.record_tracked_membership_drop_entity(entity);
+        // Recycle the index with a bumped generation (wraps after u32::MAX reuses of
+        // this index; see the D3 research note on generation exhaustion).
+        let index = entity.index() as usize;
+        self.generations[index] = self.generations[index].wrapping_add(1);
+        self.free_indices.push(entity.index());
     }
 
     /// Whether `entity` exists in the world.
@@ -498,8 +515,15 @@ impl World {
     }
 
     fn allocate_id(&mut self) -> EntityId {
-        let entity = EntityId(self.next_id);
-        self.next_id += 1;
+        let (index, generation) = match self.free_indices.pop() {
+            Some(index) => (index, self.generations[index as usize]),
+            None => {
+                let index = self.generations.len() as u32;
+                self.generations.push(0);
+                (index, 0)
+            }
+        };
+        let entity = EntityId::new(index, generation);
         self.entities.insert(entity);
         entity
     }
