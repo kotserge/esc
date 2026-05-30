@@ -69,3 +69,38 @@ run-to-run noise of D3: `component_scan/two/100000` 5.52 → 5.81 ms (+5 %, nois
 This rung was the lowest-leverage one (the structural wins were D2/D3), yet still
 shaved ~a third off the write path with two fully-internal, `&self`-preserving,
 dependency-free changes — `rayon` remains the only production dependency.
+
+## Appendix — full allocator matrix (churn / conway / read control)
+
+Completing the with/without-`mimalloc` matrix for the remaining benches, run at the
+D4 commit (`6ee7b68`, which still carried the bench knob; the storage/pipeline code
+is identical to the final tip — only the knob was later removed). Full criterion,
+system vs `--features mimalloc`, the two configs run as back-to-back batches.
+
+| bench                                       | system    | mimalloc  | mimalloc gap |
+|---------------------------------------------|----------:|----------:|-------------:|
+| spawn_despawn / 1 000 ent, 5 tracked        |  581.0 µs |  509.1 µs | −12 %        |
+| spawn_despawn / 1 000 ent, 10 tracked       |  933.8 µs |  859.7 µs | −8 %         |
+| tracked_membership / tracked / 10 000       |  1.740 ms |  1.607 ms | −8 %         |
+| tracked_membership / untracked / 10 000     |  372.5 µs |  327.1 µs | −12 %        |
+| conway 100×100                              |  5.932 ms |  5.436 ms | −8 %         |
+| **component_scan / single / 100 000** (read control) | 1.251 ms | 1.075 ms | **−14 %** |
+| **component_scan / two / 100 000** (read control)    | 5.487 ms | 4.925 ms | **−10 %** |
+
+**Read the control first.** `component_scan` does no allocation in its loop (D2b/D3
+made it a hash-free dense scan), so mimalloc *cannot* genuinely speed it up — yet it
+shows ~10–14 % "faster". That is **cross-batch measurement drift** (the mimalloc
+batch ran second; `component_scan/single/100k` has independently spanned 1.17–1.36 ms
+across identical-code runs). The churn/conway gaps (~8–12 %) sit in the **same band**
+as that drift baseline, so once you subtract it, **mimalloc's genuine effect on churn
+and conway is ≈ neutral** — there is no meaningful allocator-recoverable headroom left
+on these paths. This corroborates the body's finding: D3 (sparse-set, churn is now
+array ops) and D4 (inline + pre-size) already recovered the allocation overhead
+in-framework. The *only* path with a real residual mimalloc edge is the pure-`Set`
+`proposal_allocation_density` micro-bench (~10–18 %), where the per-`Set`
+proposal/reducer boxes — the documented dep-free floor — dominate.
+
+A rigorous re-measure would interleave the two configs (system, mimalloc, system, …)
+to cancel drift; the read control standing in as the drift baseline is sufficient for
+the conclusion here (headroom closed except the box floor), which is why the knob was
+dropped rather than kept.
