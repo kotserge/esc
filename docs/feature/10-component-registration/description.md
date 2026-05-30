@@ -1,11 +1,16 @@
-# Idea 4 — Component registration (dense `ComponentId`, breaking)
+# Feature 10 — Component registration (dense `ComponentId`)
 
-A framework-**identity** decision, deliberately breaking. Today's pillar is "any
-`Any + Send + Sync` is a component, no registration tax" (CLAUDE.md). This idea
-asks: if consumers instead **register** the component types a world may hold up
-front, what does it buy in performance, predictability, running-system overhead,
-and implementation cleanliness? Captured because it surfaced while planning idea/3
-D5 (write pipeline at scale) and it *subsumes* part of that work.
+Consumers **register** the component types a world may hold up front, so each type
+gets a dense `ComponentId` (a small integer) instead of being keyed by `TypeId` (a
+128-bit hash). This is a deliberate, **breaking** identity change: it trades the
+framework's "any `Any + Send + Sync` is a component, no registration tax" pillar
+(CLAUDE.md) for performance + predictability + a simpler core.
+
+**Chosen on performance grounds** (see *Decision* below) after the four-axis
+analysis and the prototype measurement here: registration's decisive win is the
+**read/query axis** (M-scaling bitset matching), plus flat steady-state and an
+archetype on-ramp, whereas the incremental alternative (idea/3 D5 rung (a)) only
+addresses the write balloon and leaves queries untouched.
 
 ## What it is
 
@@ -110,25 +115,36 @@ removes machinery:
 - **Foundation for rung (c)** (typed/archetype) — bitset signatures are the enabler.
 - **Simplifies D2's erasure** (removes `spawn_empty_column`).
 
-## The decision / fork
+## Decision (made)
 
-Two coherent directions; the prototype + analysis make the trade concrete:
+**Registration, on performance grounds.** The fork was between this and the
+non-breaking incremental fix (idea/3 D5 rung (a), which routes writes per-type to
+escape the `by_component` cache balloon). The prototype + analysis settled it:
 
-- **(i) Incremental — idea/3 D5 rung (a).** Non-breaking; keeps the no-registration
-  pillar; rung (a)'s cache fix recovers most of the **write-path** balloon. Does
-  **nothing** for the multi-filter query axis, keeps the `spawn_empty_column`
-  machinery and the nondeterminism.
-- **(ii) Registration pivot (this idea).** Breaking; loses the pillar; modest extra
-  write win over (a) but a **large, M-scaling query win**, **flat/predictable
-  steady-state**, **deterministic order**, and a **simpler core** — and it's the
-  on-ramp to archetypes.
+- On **writes** the two are close — both kill the balloon; registration's extra
+  type-axis win is ~8 ns/set, dwarfed by the cache-missing dense write.
+- On **reads / multi-filter queries** — the axis rung (a) leaves untouched, and the
+  axis most ECS/sim workloads are bound by — registration is **decisively** ahead:
+  bitset matching is flat in M (sub-ns) vs per-filter `TypeId` hashing that scales
+  linearly (9 / 35 / 140 ns/entity at M = 1/4/16, per the prototype).
+- It also has the **higher ceiling** (the only on-ramp to archetypes) and a
+  **simpler core** (drops `spawn_empty_column`).
 
-**Honest read:** if the only goal were the D5 *write* balloon, rung (a) gets most of
-it and registration isn't worth the break. The case for registration is the
-*broader* push — query/read scaling, predictability, implementation cleanliness, and
-a clean foundation — which the user explicitly cares about. The raw write-speed delta
-between the two is small; the differentiators are reads, predictability, and the
-codebase getting *simpler*, against the cost of the framework's defining ergonomic.
+So the incremental rung (a) (`docs/idea/3-component-storage-performance/`
+`d5-write-pipeline-at-scale/`) is the **considered alternative, not taken** — kept
+as a record. Its write-path cache fix would only be revisited if we ever wanted the
+write win *without* the breaking change.
+
+## Promotion
+
+Promoted from `idea/4-component-registration/` because the performance comparison
+above made registration the chosen direction (not a speculative shelf item). The
+*What it is* / four-axis analysis / prototype findings above are the justification;
+the open design questions below are resolved in `research.md`, with steps in
+`plan.md`. Success criterion: hot paths key on `ComponentId` (array, no `TypeId`
+hash), multi-filter queries use bitset signatures, the `spawn_empty_column` erasure
+hack is gone, and the `composition_scan/full` (read) curve flattens in M — all
+re-measured against the merged-main baseline.
 
 ## Open design questions (a promotion would resolve)
 

@@ -1,4 +1,4 @@
-//! Decision aid for `docs/idea/4-component-registration/`. **Not the framework** —
+//! Decision aid for `docs/feature/10-component-registration/`. **Not the framework** —
 //! a standalone model isolating the *type axis* cost of two designs:
 //!
 //! - **hashed** (today): a column is found by hashing its `TypeId` (128-bit) into a
