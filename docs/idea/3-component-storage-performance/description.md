@@ -224,6 +224,18 @@ Open questions:
   A storage rewrite must keep their `added/changed/removed/spawned/despawned`
   semantics intact.
 
+**Worked + measured** in `d3-sparse-set-index/`: landed the sparse-set per column
+plus generational `EntityId` (index recycled with a generation tag, still opaque).
+This made *every* column's slot lookup hash-free and was a broad win — the
+two-component scan **−52 %** (vs D2a+D2b) and the D2a churn regression **fully
+repaid** (membership churn −61 %, spawn/despawn churn −30 %, both now ≤ the original
+boxed store). Cumulative **boxed → D2a+D2b+D3**: single-scan −86 %, two-scan −71 %,
+churn parity-to-better, write/alloc −8…−21 %, conway −38 %. See
+`d3-sparse-set-index/results.md`. **The storage rewrite is now a net win across
+read and churn**; the only remaining cost on this ladder is the pipeline boxing
+(D4). Generational ids also closed the latent stale-id aliasing of
+`docs/bug/1-entitiy-id-leak/`.
+
 ### D4 — Reduce pipeline allocation (orthogonal to storage)
 Independent of D2/D3: cut the transient boxing in the proposal→reduce→apply flow.
 Options to explore — small-buffer/inline storage for `Proposals`, arena/bump
