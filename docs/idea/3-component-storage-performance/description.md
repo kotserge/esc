@@ -1,5 +1,19 @@
 # Idea 3 — Component storage performance: boxing, locality, allocation churn
 
+## Status (2026-05-30, branch `idea/3-component-storage-performance`)
+
+The full ladder **D0–D4 has been worked and measured** on this branch (each rung a
+sub-folder here with research → plan → results). Net result vs the original boxed
+map-of-maps: single-component scan **−86 %** (~12 ns/entity), two-component scan
+**−71 %**, spawn/despawn + membership churn **parity-to-better**, write/alloc
+**−23…−46 %**, `conway` **−38 %** — with **no public API change**, the
+"any `Any + Send + Sync` is a component" ergonomics intact, and `rayon` still the
+only production dependency. The D1 `mimalloc` knob stays bench-only. **Not yet
+merged to `main`** — held pending review (the branch's standing posture). The gated
+D4 follow-ons (`Changes<C>` inline, single-`Set` fast path) were deliberately not
+pursued; the per-`Set` proposal/reducer boxes are the documented dep-free floor.
+Rung-by-rung detail below.
+
 ## Observation
 
 The framework's defining storage choice — type-erased, individually-boxed
@@ -242,6 +256,17 @@ Options to explore — small-buffer/inline storage for `Proposals`, arena/bump
 allocation for a tick's proposal boxes (reset each step), or a typed fast-path for
 single-`Set` groups that skips the `Vec<ErasedChange>`. Attacks cost (1) without
 touching the storage model.
+
+**Worked + measured** in `d4-pipeline-allocation/`: an inline-1 `ErasedChanges`
+buffer for the per-group changes plus pre-sizing `by_component` (both dep-free,
+`&self`-preserving) cut the write path **−25…−38 %** on the system allocator and
+**closed the allocator gap** on `phase_step_baseline` (mimalloc no longer helps —
+the allocations it recovered are gone). The residual ~18 % gap survives only on the
+pure-`Set` `proposal_allocation_density` micro-bench, dominated by the per-`Set`
+proposal/reducer boxes — the dep-free floor (removing those needs an arena or typed
+channels). D2 (`Changes<C>` inline) and D3 (single-`Set` fast path) were **not
+pursued** — the gated measurement showed the gap already closed on representative
+workloads. See `d4-pipeline-allocation/results.md`.
 
 ## Open design questions (cross-cutting)
 
