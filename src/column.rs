@@ -16,7 +16,6 @@ use crate::component::Component;
 use crate::entity::EntityId;
 use crate::erased::AnyComponent;
 use std::any::Any;
-use std::collections::HashMap;
 
 /// A component column with its element type erased.
 ///
@@ -64,14 +63,20 @@ pub(crate) trait ErasedColumn: Send + Sync {
     fn is_empty(&self) -> bool;
 }
 
-/// A dense column of `C` values.
+/// Sparse-set sentinel: "no dense slot for this entity index".
+const NONE: u32 = u32::MAX;
+
+/// A dense column of `C` values backed by a sparse-set index.
 ///
-/// Invariant: `dense[i]` belongs to `entities[i]`, and `index[entity] == i`. Stays
-/// dense under removal via `swap_remove` plus an index fix-up on the moved element.
+/// `dense[slot]` belongs to `dense_entities[slot]`, and `sparse[entity.index()]` is
+/// that `slot` (or [`NONE`]). Every lookup validates `dense_entities[slot] == entity`
+/// so a stale id whose index was recycled is rejected by its generation. Stays dense
+/// under removal via `swap_remove` plus a sparse fix-up on the moved element — all
+/// array-indexed, no hashing.
 pub(crate) struct TypedColumn<C> {
     dense: Vec<C>,
-    entities: Vec<EntityId>,
-    index: HashMap<EntityId, usize>,
+    dense_entities: Vec<EntityId>,
+    sparse: Vec<u32>,
 }
 
 // Manual (not derived) so `C: Default` is not required — a fresh column is empty
@@ -80,45 +85,60 @@ impl<C> Default for TypedColumn<C> {
     fn default() -> Self {
         Self {
             dense: Vec::new(),
-            entities: Vec::new(),
-            index: HashMap::new(),
+            dense_entities: Vec::new(),
+            sparse: Vec::new(),
         }
     }
 }
 
 impl<C: Component> TypedColumn<C> {
-    /// Inserts `value` for `entity`, overwriting in place if already present.
-    /// Returns the previous value if there was one. No allocation on either path.
-    pub(crate) fn insert(&mut self, entity: EntityId, value: C) -> Option<C> {
-        if let Some(&i) = self.index.get(&entity) {
-            Some(std::mem::replace(&mut self.dense[i], value))
-        } else {
-            let i = self.dense.len();
-            self.dense.push(value);
-            self.entities.push(entity);
-            self.index.insert(entity, i);
-            None
+    /// The dense slot for `entity`, or `None` if absent. Validates the full id
+    /// (including generation), so a stale id sharing a recycled index is rejected.
+    fn slot_of(&self, entity: EntityId) -> Option<usize> {
+        let i = entity.index() as usize;
+        match self.sparse.get(i).copied() {
+            Some(slot) if slot != NONE && self.dense_entities[slot as usize] == entity => {
+                Some(slot as usize)
+            }
+            _ => None,
         }
     }
 
+    /// Inserts `value` for `entity`, overwriting in place if already present.
+    /// Returns the previous value if there was one. No allocation on the hot path.
+    pub(crate) fn insert(&mut self, entity: EntityId, value: C) -> Option<C> {
+        if let Some(slot) = self.slot_of(entity) {
+            return Some(std::mem::replace(&mut self.dense[slot], value));
+        }
+        let slot = self.dense.len() as u32;
+        self.dense.push(value);
+        self.dense_entities.push(entity);
+        let i = entity.index() as usize;
+        if i >= self.sparse.len() {
+            self.sparse.resize(i + 1, NONE);
+        }
+        self.sparse[i] = slot;
+        None
+    }
+
     /// Removes and returns `entity`'s value via dense `swap_remove`, repointing the
-    /// moved element's index entry. Returns `None` if `entity` is absent.
+    /// moved element's sparse entry. Returns `None` if absent. No hashing.
     pub(crate) fn remove_typed(&mut self, entity: EntityId) -> Option<C> {
-        let i = self.index.remove(&entity)?;
-        let value = self.dense.swap_remove(i);
-        self.entities.swap_remove(i);
-        if i < self.entities.len() {
-            // The element that was last moved into slot `i`; repoint its index.
-            let moved = self.entities[i];
-            *self.index.get_mut(&moved).expect("BUG: dense index desync") = i;
+        let slot = self.slot_of(entity)?;
+        let value = self.dense.swap_remove(slot);
+        self.dense_entities.swap_remove(slot);
+        self.sparse[entity.index() as usize] = NONE;
+        if slot < self.dense_entities.len() {
+            // The element from the end now sits at `slot`; repoint its sparse entry.
+            let moved = self.dense_entities[slot];
+            self.sparse[moved.index() as usize] = slot as u32;
         }
         Some(value)
     }
 
     /// Borrows `entity`'s value, or `None` if absent.
     pub(crate) fn get(&self, entity: EntityId) -> Option<&C> {
-        let i = *self.index.get(&entity)?;
-        Some(&self.dense[i])
+        self.slot_of(entity).map(|slot| &self.dense[slot])
     }
 }
 
@@ -136,7 +156,7 @@ impl<C: Component> ErasedColumn for TypedColumn<C> {
     }
 
     fn contains(&self, entity: EntityId) -> bool {
-        self.index.contains_key(&entity)
+        self.slot_of(entity).is_some()
     }
 
     fn get_any(&self, entity: EntityId) -> Option<&(dyn Any + Send + Sync)> {
@@ -152,7 +172,7 @@ impl<C: Component> ErasedColumn for TypedColumn<C> {
     }
 
     fn entities(&self) -> &[EntityId] {
-        &self.entities
+        &self.dense_entities
     }
 
     fn len(&self) -> usize {
@@ -272,5 +292,44 @@ mod tests {
             .expect("column is a TypedColumn<Pos>");
         assert_eq!(typed.insert(eid(1), Pos(6)), Some(Pos(5)));
         assert_eq!(typed.get(eid(1)), Some(&Pos(6)));
+    }
+
+    #[test]
+    fn sparse_set_matches_reference_model_under_churn() {
+        use std::collections::HashMap as RefModel;
+        let mut col = TypedColumn::<Pos>::default();
+        let mut model: RefModel<EntityId, Pos> = RefModel::new();
+
+        // (index, generation, value, is_insert) — overwrites, non-last removes, and
+        // a reused index with a bumped generation.
+        let ops: &[(u32, u32, i64, bool)] = &[
+            (0, 0, 10, true),
+            (1, 0, 20, true),
+            (2, 0, 30, true),
+            (1, 0, 21, true), // overwrite in place
+            (0, 0, 0, false), // remove (swap_remove moves the tail in)
+            (3, 0, 40, true),
+            (2, 0, 0, false), // remove a non-last element
+            (0, 1, 11, true), // index 0 reused with generation 1
+            (3, 0, 0, false),
+        ];
+        for &(index, generation, value, is_insert) in ops {
+            let e = EntityId::new(index, generation);
+            if is_insert {
+                col.insert(e, Pos(value));
+                model.insert(e, Pos(value));
+            } else {
+                col.remove_typed(e);
+                model.remove(&e);
+            }
+            assert_eq!(col.len(), model.len());
+            for (entity, pos) in &model {
+                assert_eq!(col.get(*entity), Some(pos));
+            }
+        }
+
+        // The stale (0, gen 0) was removed and its index reused at gen 1: rejected.
+        assert_eq!(col.get(EntityId::new(0, 0)), None);
+        assert!(col.contains(EntityId::new(0, 1)));
     }
 }
