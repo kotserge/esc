@@ -17,6 +17,14 @@ impl<T: Any + Send + Sync> Component for T {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ComponentId(pub(crate) u16);
 
+/// The maximum number of component types that may be registered in one world.
+///
+/// A query signature is a `u64` bitmask with one bit per [`ComponentId`], so a world
+/// holds at most 64 distinct registered types. [`World::register`](crate::World::register)
+/// panics on the 65th. A wider word-`Vec` bitset would lift this if a consumer ever
+/// needs it (feature 10, step 2).
+pub(crate) const MAX_COMPONENTS: usize = u64::BITS as usize;
+
 /// A set of components gathered for one entity.
 ///
 /// Built fluently with [`with`](ComponentBundle::with) and consumed by

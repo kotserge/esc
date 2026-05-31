@@ -148,9 +148,33 @@ impl<'w> IntoIterator for Query<'w> {
             event_filters,
         } = self;
 
-        let candidates = if with.is_empty() {
+        // Fold the `with` / `without` type lists into bitmasks over `ComponentId`s,
+        // so per-candidate matching is O(1) mask ops (feature 10, step 2). An
+        // unregistered `with` type can never be satisfied — nothing has it — so the
+        // query matches nothing (`impossible`); an unregistered `without` type is
+        // always absent, a no-op constraint.
+        let mut with_mask = 0u64;
+        let mut impossible = false;
+        for type_id in &with {
+            match world.component_id(*type_id) {
+                Some(id) => with_mask |= 1u64 << id.0,
+                None => impossible = true,
+            }
+        }
+        let mut without_mask = 0u64;
+        for type_id in &without {
+            if let Some(id) = world.component_id(*type_id) {
+                without_mask |= 1u64 << id.0;
+            }
+        }
+
+        let candidates = if impossible {
+            Candidates::All(Box::new(std::iter::empty()))
+        } else if with.is_empty() {
             Candidates::All(Box::new(world.entities()))
         } else {
+            // Walk the smallest registered `with` column; the bitmask check then
+            // confirms the rest of the filters per candidate.
             match with
                 .iter()
                 .filter_map(|type_id| world.column(type_id).map(|column| (*type_id, column)))
@@ -167,8 +191,8 @@ impl<'w> IntoIterator for Query<'w> {
 
         QueryIter {
             world,
-            with,
-            without,
+            with_mask,
+            without_mask,
             event_filters,
             candidates,
         }
@@ -193,8 +217,8 @@ enum Candidates<'w> {
 /// Iterator over the entities matched by a [`Query`].
 pub struct QueryIter<'w> {
     world: &'w World,
-    with: Vec<TypeId>,
-    without: Vec<TypeId>,
+    with_mask: u64,
+    without_mask: u64,
     event_filters: Vec<EventFilter>,
     candidates: Candidates<'w>,
 }
@@ -228,7 +252,7 @@ impl<'w> Iterator for QueryIter<'w> {
                     (entities[index], Some(hint))
                 }
             };
-            if self.passes(entity, candidate.map(|h| h.type_id)) {
+            if self.passes(entity) {
                 return Some(EntityView {
                     id: entity,
                     world: self.world,
@@ -242,26 +266,19 @@ impl<'w> Iterator for QueryIter<'w> {
 impl<'w> QueryIter<'w> {
     /// Whether `entity` satisfies the `with` / `without` / event filters.
     ///
-    /// `candidate_type`, when set, is the candidate column's type — already known
-    /// present on every candidate, so it is skipped in the `with` check.
-    fn passes(&self, entity: EntityId, candidate_type: Option<TypeId>) -> bool {
-        let has_all = self.with.iter().all(|type_id| {
-            Some(*type_id) == candidate_type
-                || self
-                    .world
-                    .column(type_id)
-                    .is_some_and(|column| column.contains(entity))
-        });
-        let has_none = self.without.iter().all(|type_id| {
-            self.world
-                .column(type_id)
-                .is_none_or(|column| !column.contains(entity))
-        });
-        let passes_events = self
-            .event_filters
-            .iter()
-            .all(|filter| event_filter_matches(self.world, *filter, entity));
-        has_all && has_none && passes_events
+    /// The `with` / `without` constraints reduce to two mask tests against the
+    /// entity's component signature — flat in the number of filters. A candidate
+    /// pulled from a `with` column already has that column's bit set, so the
+    /// `with_mask` test subsumes the "skip the candidate type" shortcut the
+    /// per-column probe used to need.
+    fn passes(&self, entity: EntityId) -> bool {
+        let sig = self.world.signature(entity);
+        sig & self.with_mask == self.with_mask
+            && sig & self.without_mask == 0
+            && self
+                .event_filters
+                .iter()
+                .all(|filter| event_filter_matches(self.world, *filter, entity))
     }
 }
 

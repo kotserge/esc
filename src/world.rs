@@ -3,7 +3,7 @@
 use crate::{
     change_log::{ChangeLog, PendingEvents},
     column::{ErasedColumn, TypedColumn},
-    component::{Component, ComponentBundle, ComponentId},
+    component::{Component, ComponentBundle, ComponentId, MAX_COMPONENTS},
     entity::EntityId,
     erased::AnyComponent,
     query::Query,
@@ -41,6 +41,13 @@ pub struct World {
     // panics rather than silently creating a column.
     pub(crate) registry: HashMap<TypeId, ComponentId>,
     pub(crate) columns: Vec<Box<dyn ErasedColumn>>,
+    // Per-entity component signature: `signatures[entity.index()]` is a `u64` bitmask
+    // with bit `id` set iff the entity has the component with that `ComponentId`.
+    // Maintained on every insert/remove/despawn; queries match a candidate in O(1)
+    // mask ops instead of probing each filtered column (feature 10, step 2). Grown
+    // lazily on insert; an out-of-range or never-written index reads as `0` (no
+    // components) via [`World::signature`].
+    signatures: Vec<u64>,
     pub(crate) locked: Option<LockedResources>,
     pub(crate) change_log: ChangeLog,
     pub(crate) tracked: HashSet<TypeId>,
@@ -81,6 +88,10 @@ impl World {
     /// unregistered type are not an error: they simply find nothing (the type has no
     /// column, hence no entities).
     ///
+    /// # Panics
+    /// Panics on the 65th distinct type registered — the query signature is a 64-bit
+    /// mask, so a world holds at most 64 component types.
+    ///
     /// ```
     /// use esc::prelude::*;
     /// struct Position(i32, i32);
@@ -92,10 +103,13 @@ impl World {
     pub fn register<C: Component>(&mut self) -> &mut Self {
         let type_id = TypeId::of::<C>();
         if !self.registry.contains_key(&type_id) {
-            let id = ComponentId(
-                u16::try_from(self.columns.len())
-                    .expect("too many registered component types (max 65 536)"),
+            let next = self.columns.len();
+            assert!(
+                next < MAX_COMPONENTS,
+                "cannot register more than {MAX_COMPONENTS} component types in one world \
+                 (the query signature is a {MAX_COMPONENTS}-bit mask)"
             );
+            let id = ComponentId(next as u16);
             self.registry.insert(type_id, id);
             self.columns.push(Box::<TypedColumn<C>>::default());
         }
@@ -112,6 +126,32 @@ impl World {
     /// The [`ComponentId`] for `type_id`, or `None` if the type is not registered.
     pub(crate) fn component_id(&self, type_id: TypeId) -> Option<ComponentId> {
         self.registry.get(&type_id).copied()
+    }
+
+    /// `entity`'s component signature — a `u64` bitmask with bit `id` set iff the
+    /// entity has the component with that [`ComponentId`]. An entity with no
+    /// components (or one whose index has never been written) reads as `0`.
+    pub(crate) fn signature(&self, entity: EntityId) -> u64 {
+        self.signatures
+            .get(entity.index() as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Sets `entity`'s bit for `id`, growing the signature table to cover the index.
+    fn set_signature_bit(&mut self, entity: EntityId, id: ComponentId) {
+        let i = entity.index() as usize;
+        if i >= self.signatures.len() {
+            self.signatures.resize(i + 1, 0);
+        }
+        self.signatures[i] |= 1u64 << id.0;
+    }
+
+    /// Clears `entity`'s bit for `id`. No-op if the index is not covered yet.
+    fn clear_signature_bit(&mut self, entity: EntityId, id: ComponentId) {
+        if let Some(sig) = self.signatures.get_mut(entity.index() as usize) {
+            *sig &= !(1u64 << id.0);
+        }
     }
 
     /// The [`ComponentId`] for `C`, panicking if `C` has not been registered — for
@@ -308,6 +348,11 @@ impl World {
         for column in &mut self.columns {
             column.remove(entity);
         }
+        // Clear the whole signature in one write — the index may be recycled, so a
+        // fresh occupant must start from no components.
+        if let Some(sig) = self.signatures.get_mut(entity.index() as usize) {
+            *sig = 0;
+        }
         // Drop the index entry. If record_despawn_events already drained it (apply-path
         // case), this is a no-op HashMap::remove on the absent key.
         let _ = self.record_tracked_membership_drop_entity(entity);
@@ -384,6 +429,7 @@ impl World {
             .downcast_mut::<TypedColumn<C>>()
             .expect("BUG: column type mismatch")
             .insert(entity, component);
+        self.set_signature_bit(entity, id);
         self.record_tracked_membership_add(TypeId::of::<C>(), entity);
         previous
     }
@@ -398,6 +444,7 @@ impl World {
             .expect("BUG: column type mismatch")
             .remove_typed(entity);
         if removed.is_some() {
+            self.clear_signature_bit(entity, id);
             self.record_tracked_membership_remove(TypeId::of::<C>(), entity);
         }
         removed
@@ -444,6 +491,7 @@ impl World {
     ) {
         let id = self.require_component_id_for(type_id);
         self.columns[id.0 as usize].insert_erased(entity, value);
+        self.set_signature_bit(entity, id);
         self.record_tracked_membership_add(type_id, entity);
     }
 
@@ -451,6 +499,7 @@ impl World {
         if let Some(id) = self.component_id(type_id)
             && self.columns[id.0 as usize].remove(entity)
         {
+            self.clear_signature_bit(entity, id);
             self.record_tracked_membership_remove(type_id, entity);
         }
     }
