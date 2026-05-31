@@ -115,3 +115,24 @@ New `World::register::<C>()` / `with_component::<C>()`; unregistered use panics;
 iteration order deterministic. `Proposal::set::<C>` / `Query::with::<C>` /
 `World::get` / `Reducer<C>` / `Component` signatures **unchanged** (resolution is
 internal). The `CLAUDE.md` no-registration pillar is retired.
+
+## Step 2a — Strict unregistered access (follow-up to step 2, one commit)
+
+Reverts step 1's lenient-reads refinement to the approved D3 (see research D12):
+unregistered-component access panics on **every** path, not just writes.
+
+- `World::require_component_id::<C>()` promoted to `pub(crate)` with a read/write-agnostic
+  message ("used before `World::register::<C>()`"); it now backs `get` / `contains` /
+  `remove` / `track` / `insert`.
+- `Query::with` / `without` resolve `C`→id eagerly (panic on unregistered) and build the
+  `with_mask` / `without_mask` as filters are added — the `into_iter` `impossible`/lenient
+  branch is gone.
+- `raw_remove_component` made strict (symmetric with `raw_insert_component`), so a
+  `Remove` proposal for an unregistered type panics at apply like `Set` / `Spawn` already did.
+- Docs: `register` / `get` / `contains` / `remove` / `track` doc-comments updated from
+  "lenient / returns None" to "panics if unregistered".
+- Tests: `tests/it-registration.rs` (new) covers reads/checks/writes/proposals/track +
+  idempotency + per-world isolation; the two `unregistered_*` query tests in
+  `tests/it-query-signatures.rs` flip from "matches nothing / no-op" to `#[should_panic]`.
+
+**Gate:** all four checks green.

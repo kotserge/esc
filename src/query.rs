@@ -16,8 +16,12 @@ use std::any::TypeId;
 /// `EntityView` per matching entity.
 pub struct Query<'w> {
     pub(crate) world: &'w World,
+    // The `with` type list drives candidate selection (smallest matching column) and
+    // the dense-slot hint; the masks drive per-candidate matching. Both are built as
+    // filters are added (feature 10, step 2).
     with: Vec<TypeId>,
-    without: Vec<TypeId>,
+    with_mask: u64,
+    without_mask: u64,
     pub(crate) event_filters: Vec<EventFilter>,
 }
 
@@ -37,22 +41,32 @@ impl<'w> Query<'w> {
         Self {
             world,
             with: Vec::new(),
-            without: Vec::new(),
+            with_mask: 0,
+            without_mask: 0,
             event_filters: Vec::new(),
         }
     }
 
     /// Keeps only entities that have component `C`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::register`](crate::World::register).
     #[must_use]
     pub fn with<C: Component>(mut self) -> Self {
+        let id = self.world.require_component_id::<C>();
         self.with.push(TypeId::of::<C>());
+        self.with_mask |= 1u64 << id.0;
         self
     }
 
     /// Keeps only entities that lack component `C`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`World::register`](crate::World::register).
     #[must_use]
     pub fn without<C: Component>(mut self) -> Self {
-        self.without.push(TypeId::of::<C>());
+        let id = self.world.require_component_id::<C>();
+        self.without_mask |= 1u64 << id.0;
         self
     }
 
@@ -144,37 +158,18 @@ impl<'w> IntoIterator for Query<'w> {
         let Query {
             world,
             with,
-            without,
+            with_mask,
+            without_mask,
             event_filters,
         } = self;
 
-        // Fold the `with` / `without` type lists into bitmasks over `ComponentId`s,
-        // so per-candidate matching is O(1) mask ops (feature 10, step 2). An
-        // unregistered `with` type can never be satisfied — nothing has it — so the
-        // query matches nothing (`impossible`); an unregistered `without` type is
-        // always absent, a no-op constraint.
-        let mut with_mask = 0u64;
-        let mut impossible = false;
-        for type_id in &with {
-            match world.component_id(*type_id) {
-                Some(id) => with_mask |= 1u64 << id.0,
-                None => impossible = true,
-            }
-        }
-        let mut without_mask = 0u64;
-        for type_id in &without {
-            if let Some(id) = world.component_id(*type_id) {
-                without_mask |= 1u64 << id.0;
-            }
-        }
-
-        let candidates = if impossible {
-            Candidates::All(Box::new(std::iter::empty()))
-        } else if with.is_empty() {
+        let candidates = if with.is_empty() {
             Candidates::All(Box::new(world.entities()))
         } else {
-            // Walk the smallest registered `with` column; the bitmask check then
-            // confirms the rest of the filters per candidate.
+            // Walk the smallest `with` column; the bitmask check then confirms the
+            // rest of the filters per candidate. Every `with` type was resolved (and
+            // its bit set) when the filter was added, so a column is always present —
+            // the empty fallback is unreachable but kept defensive.
             match with
                 .iter()
                 .filter_map(|type_id| world.column(type_id).map(|column| (*type_id, column)))

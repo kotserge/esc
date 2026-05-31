@@ -84,41 +84,24 @@ fn without_only_includes_componentless_entities() {
     );
 }
 
+// An unregistered type is assumed not to exist in the simulation, so any filter
+// (or read) that names it is a programming error and panics — it is not a silent
+// "matches nothing" / "no-op".
+
 #[test]
-fn unregistered_with_type_matches_nothing() {
+#[should_panic(expected = "used before World::register")]
+fn with_unregistered_type_panics() {
     let mut world = world();
     world.spawn(ComponentBundle::new().with(A));
-    world.spawn(ComponentBundle::new().with(A).with(B));
-
-    // Nothing can ever carry an unregistered type, so requiring it is empty…
-    assert_eq!(world.query().with::<Unregistered>().into_iter().count(), 0);
-    // …and it makes any combined `with` empty too.
-    assert_eq!(
-        world
-            .query()
-            .with::<A>()
-            .with::<Unregistered>()
-            .into_iter()
-            .count(),
-        0
-    );
+    let _ = world.query().with::<Unregistered>().into_iter().count();
 }
 
 #[test]
-fn unregistered_without_type_is_a_noop_constraint() {
+#[should_panic(expected = "used before World::register")]
+fn without_unregistered_type_panics() {
     let mut world = world();
-    let a = world.spawn(ComponentBundle::new().with(A));
-    let b = world.spawn(ComponentBundle::new().with(B));
-
-    // Nothing carries the unregistered type, so excluding it excludes nobody.
-    assert_eq!(
-        ids(world.query().without::<Unregistered>()),
-        HashSet::from([a, b])
-    );
-    assert_eq!(
-        ids(world.query().with::<A>().without::<Unregistered>()),
-        HashSet::from([a])
-    );
+    world.spawn(ComponentBundle::new().with(A));
+    let _ = world.query().without::<Unregistered>().into_iter().count();
 }
 
 // --- The 64-type signature cap ---

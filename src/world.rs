@@ -83,10 +83,11 @@ impl World {
 
     /// Registers component type `C`, assigning it a dense component id and
     /// creating its (empty) storage column. Idempotent. A component **must be
-    /// registered before it is written** — `set` / [`insert`](Self::insert) /
-    /// [`spawn`](Self::spawn) of an unregistered type panics. Reads of an
-    /// unregistered type are not an error: they simply find nothing (the type has no
-    /// column, hence no entities).
+    /// registered before it is used** in any way — reading, writing, querying, or
+    /// tracking an unregistered type panics. The contract is that the set of
+    /// component types is fixed at build time: a type the world was never told about
+    /// is assumed not to exist in the simulation, so touching it is a programming
+    /// error, not a silent "absent". Registration is idempotent.
     ///
     /// # Panics
     /// Panics on the 65th distinct type registered — the query signature is a 64-bit
@@ -154,23 +155,26 @@ impl World {
         }
     }
 
-    /// The [`ComponentId`] for `C`, panicking if `C` has not been registered — for
-    /// the write paths, which require an existing column.
-    fn require_component_id<C: Component>(&self) -> ComponentId {
+    /// The [`ComponentId`] for `C`, panicking if `C` has not been registered. Every
+    /// access path that names `C` — read, write, query, or track — resolves through
+    /// here, so an unregistered type fails fast with a message naming it.
+    pub(crate) fn require_component_id<C: Component>(&self) -> ComponentId {
         self.component_id(TypeId::of::<C>()).unwrap_or_else(|| {
             panic!(
-                "component `{name}` written before World::register::<{name}>()",
+                "component `{name}` used before World::register::<{name}>(); \
+                 every component type must be registered before it is read, written, \
+                 queried, or tracked",
                 name = std::any::type_name::<C>(),
             )
         })
     }
 
     /// As [`require_component_id`](Self::require_component_id) but from a `TypeId`
-    /// (proposal-driven `Set` / `Spawn`, which don't name `C`).
+    /// (proposal-driven `Set` / `Remove` / `Spawn`, which don't name `C`).
     fn require_component_id_for(&self, type_id: TypeId) -> ComponentId {
         self.component_id(type_id).unwrap_or_else(|| {
             panic!(
-                "a Set/Spawn proposal targets an unregistered component type {type_id:?}; \
+                "a proposal targets an unregistered component type {type_id:?}; \
                  register it on the world before driving the schedule"
             )
         })
@@ -209,6 +213,10 @@ impl World {
     /// Entity-level [`Self::spawned`] / [`Self::despawned`] events are always tracked and
     /// require no opt-in.
     ///
+    /// # Panics
+    /// Panics if `C` was not first registered via [`register`](Self::register) — you
+    /// cannot track a type the world does not know about.
+    ///
     /// ```
     /// use esc::prelude::*;
     ///
@@ -235,20 +243,19 @@ impl World {
     /// ```
     pub fn track<C: Component>(&mut self) {
         let type_id = TypeId::of::<C>();
+        let id = self.require_component_id::<C>();
         if !self.tracked.insert(type_id) {
             return; // already tracked; idempotent no-op
         }
         // Retroactively populate the per-entity index for entities that already have C.
         // Without this, despawns of pre-tracked entities would silently drop their
         // `removed::<C>` events once `record_despawn_events` starts reading the index.
-        if let Some(id) = self.component_id(type_id) {
-            let entities: Vec<EntityId> = self.columns[id.0 as usize].entities().to_vec();
-            for entity in entities {
-                self.entity_tracked_types
-                    .entry(entity)
-                    .or_default()
-                    .push(type_id);
-            }
+        let entities: Vec<EntityId> = self.columns[id.0 as usize].entities().to_vec();
+        for entity in entities {
+            self.entity_tracked_types
+                .entry(entity)
+                .or_default()
+                .push(type_id);
         }
     }
 
@@ -434,10 +441,13 @@ impl World {
         previous
     }
 
-    /// Removes and returns component `C` from `entity`, if present. Returns `None`
-    /// for an unregistered type (nothing could have been stored).
+    /// Removes and returns component `C` from `entity`, or `None` if the entity did
+    /// not have it.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn remove<C: Component>(&mut self, entity: EntityId) -> Option<C> {
-        let id = self.component_id(TypeId::of::<C>())?;
+        let id = self.require_component_id::<C>();
         let removed = self.columns[id.0 as usize]
             .as_any_mut()
             .downcast_mut::<TypedColumn<C>>()
@@ -450,18 +460,24 @@ impl World {
         removed
     }
 
-    /// Borrows component `C` of `entity`, or `None` if absent (or `C` unregistered).
+    /// Borrows component `C` of `entity`, or `None` if the entity lacks it.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn get<C: Component>(&self, entity: EntityId) -> Option<&C> {
-        let id = self.component_id(TypeId::of::<C>())?;
+        let id = self.require_component_id::<C>();
         self.columns[id.0 as usize]
             .get_any(entity)?
             .downcast_ref::<C>()
     }
 
-    /// Whether `entity` has component `C` (always `false` if `C` is unregistered).
+    /// Whether `entity` has component `C`.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn contains<C: Component>(&self, entity: EntityId) -> bool {
-        self.component_id(TypeId::of::<C>())
-            .is_some_and(|id| self.columns[id.0 as usize].contains(entity))
+        let id = self.require_component_id::<C>();
+        self.columns[id.0 as usize].contains(entity)
     }
 
     /// Starts a [`Query`] over this world.
@@ -496,9 +512,8 @@ impl World {
     }
 
     pub(crate) fn raw_remove_component(&mut self, type_id: TypeId, entity: EntityId) {
-        if let Some(id) = self.component_id(type_id)
-            && self.columns[id.0 as usize].remove(entity)
-        {
+        let id = self.require_component_id_for(type_id);
+        if self.columns[id.0 as usize].remove(entity) {
             self.clear_signature_bit(entity, id);
             self.record_tracked_membership_remove(type_id, entity);
         }

@@ -205,3 +205,26 @@ Each green under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings
 Per D11: (1) re-key to `ComponentId` + register + erasure simplification; (2) bitset
 signatures + query; (3) lifecycle/tracked by id; (4) measurement + results +
 consumer migration. Each one commit, green.
+
+## D12 — Unregistered access is strict everywhere (revises the step-1 refinement)
+
+> Decided during implementation (user direction), revising a refinement made in step 1.
+
+Step 1 shipped a refinement of D3: **writes** panicked on an unregistered type, but
+**reads** stayed lenient (`get`/`contains`/`query.with` returned absent/empty). The
+user has reverted this to the originally-approved D3: **every** path that names an
+unregistered component type panics — reads, checks, writes, proposals, and `track`.
+
+Rationale (user): the set of component types is fixed at the world's build time. A
+type the world was never told about is *assumed not to exist in the simulation*, so
+touching it is a programming error, not a silent "absent". Strict access surfaces the
+mistake at the call site instead of letting a typo'd or unregistered query quietly
+return nothing.
+
+Implementation: a single `World::require_component_id::<C>()` (panics, names `C`)
+backs `get` / `contains` / `remove` / `track` / `insert` and `Query::with` /
+`without`; the proposal apply path (`raw_insert_component` / `raw_remove_component`)
+panics through the `TypeId` variant (`require_component_id_for`) since it cannot name
+`C`. `register` itself stays idempotent and per-world. Tests: `tests/it-registration.rs`
+(read/check/write/proposal/track panics + idempotency + per-world isolation) and the
+two query-filter panic tests in `tests/it-query-signatures.rs`.
