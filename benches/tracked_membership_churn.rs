@@ -1,7 +1,10 @@
 //! Measures the per-tick cost of `World::insert` + `World::remove` churn under two
-//! conditions: the component type is tracked (so the per-entity index from feature 8
-//! is maintained) or untracked (so no maintenance runs). The delta tells us the
-//! ongoing cost the index introduces on the direct-mutation paths.
+//! conditions: the component type is tracked or untracked. Through feature 8 a tracked
+//! type maintained a per-entity index on every mutation, so the tracked variant paid a
+//! real upkeep cost. Feature 10 step 3 derives an entity's tracked components from
+//! `signature & tracked_mask` at despawn time and drops that index entirely, so
+//! insert/remove now do identical work either way — the delta is expected to collapse
+//! to noise (closing the loop in the feature-10 results).
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use esc::prelude::*;

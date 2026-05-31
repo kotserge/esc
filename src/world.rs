@@ -50,8 +50,11 @@ pub struct World {
     signatures: Vec<u64>,
     pub(crate) locked: Option<LockedResources>,
     pub(crate) change_log: ChangeLog,
-    pub(crate) tracked: HashSet<TypeId>,
-    pub(crate) entity_tracked_types: HashMap<EntityId, Vec<TypeId>>,
+    // Lifecycle tracking (feature 10, step 3): `tracked_mask` is a `u64` with bit `id`
+    // set iff that component type opted into lifecycle tracking via `track`. Which
+    // tracked components an entity has is read straight off its signature
+    // (`signature & tracked_mask`) — no separate per-entity index is kept.
+    pub(crate) tracked_mask: u64,
 }
 
 impl World {
@@ -113,6 +116,7 @@ impl World {
             let id = ComponentId(next as u16);
             self.registry.insert(type_id, id);
             self.columns.push(Box::<TypedColumn<C>>::default());
+            self.change_log.register_component();
         }
         self
     }
@@ -153,6 +157,11 @@ impl World {
         if let Some(sig) = self.signatures.get_mut(entity.index() as usize) {
             *sig &= !(1u64 << id.0);
         }
+    }
+
+    /// Whether the component with `id` opted into lifecycle tracking via [`track`](Self::track).
+    pub(crate) fn is_tracked(&self, id: ComponentId) -> bool {
+        self.tracked_mask & (1u64 << id.0) != 0
     }
 
     /// The [`ComponentId`] for `C`, panicking if `C` has not been registered. Every
@@ -242,21 +251,12 @@ impl World {
     /// assert!(world.query().added::<Position>().into_iter().any(|v| v.id() == e));
     /// ```
     pub fn track<C: Component>(&mut self) {
-        let type_id = TypeId::of::<C>();
         let id = self.require_component_id::<C>();
-        if !self.tracked.insert(type_id) {
-            return; // already tracked; idempotent no-op
-        }
-        // Retroactively populate the per-entity index for entities that already have C.
-        // Without this, despawns of pre-tracked entities would silently drop their
-        // `removed::<C>` events once `record_despawn_events` starts reading the index.
-        let entities: Vec<EntityId> = self.columns[id.0 as usize].entities().to_vec();
-        for entity in entities {
-            self.entity_tracked_types
-                .entry(entity)
-                .or_default()
-                .push(type_id);
-        }
+        // Setting the bit is all that's needed, even for entities that already have C:
+        // a despawn reads which tracked components an entity holds from
+        // `signature & tracked_mask`, and those entities' signatures already carry C's
+        // bit — so a late `track::<C>` retroactively covers them with no backfill.
+        self.tracked_mask |= 1u64 << id.0;
     }
 
     /// Builder-style counterpart to [`track`](Self::track).
@@ -360,9 +360,6 @@ impl World {
         if let Some(sig) = self.signatures.get_mut(entity.index() as usize) {
             *sig = 0;
         }
-        // Drop the index entry. If record_despawn_events already drained it (apply-path
-        // case), this is a no-op HashMap::remove on the absent key.
-        let _ = self.record_tracked_membership_drop_entity(entity);
         // Recycle the index with a bumped generation (wraps after u32::MAX reuses of
         // this index; see the D3 research note on generation exhaustion).
         let index = entity.index() as usize;
@@ -392,14 +389,11 @@ impl World {
     /// # Panics
     /// Panics if `C` was not registered via [`Self::track`].
     pub fn removed<C: Component>(&self) -> impl Iterator<Item = EntityId> + '_ {
-        let type_id = TypeId::of::<C>();
-        assert_tracked::<C>(&self.tracked);
-        self.change_log
-            .published
-            .per_component
-            .get(&type_id)
-            .into_iter()
-            .flat_map(|e| e.removed.iter().copied())
+        let id = require_tracked_id::<C>(self);
+        self.change_log.published.per_component[id.0 as usize]
+            .removed
+            .iter()
+            .copied()
     }
 
     /// Iterates the ids of entities removed entirely in the previous tick via a
@@ -437,7 +431,6 @@ impl World {
             .expect("BUG: column type mismatch")
             .insert(entity, component);
         self.set_signature_bit(entity, id);
-        self.record_tracked_membership_add(TypeId::of::<C>(), entity);
         previous
     }
 
@@ -455,7 +448,6 @@ impl World {
             .remove_typed(entity);
         if removed.is_some() {
             self.clear_signature_bit(entity, id);
-            self.record_tracked_membership_remove(TypeId::of::<C>(), entity);
         }
         removed
     }
@@ -508,37 +500,32 @@ impl World {
         let id = self.require_component_id_for(type_id);
         self.columns[id.0 as usize].insert_erased(entity, value);
         self.set_signature_bit(entity, id);
-        self.record_tracked_membership_add(type_id, entity);
     }
 
     pub(crate) fn raw_remove_component(&mut self, type_id: TypeId, entity: EntityId) {
         let id = self.require_component_id_for(type_id);
         if self.columns[id.0 as usize].remove(entity) {
             self.clear_signature_bit(entity, id);
-            self.record_tracked_membership_remove(type_id, entity);
         }
     }
 
     /// Records the lifecycle events for a despawn — per-tracked-type `removed` for every
     /// tracked component the entity has, plus the entity-level `despawned`.
     ///
-    /// Reads the entity's tracked-type list from the per-entity index and clears it in
-    /// one step (the entity is about to be despawned anyway). The subsequent
-    /// [`Self::despawn`] call's drop-entity helper finds nothing to drop — that's a
-    /// documented no-op `HashMap::remove` on the absent key.
+    /// Which tracked components the entity holds is read directly off its signature:
+    /// `signature & tracked_mask` is the set of tracked-component bits, so each set bit
+    /// is a `ComponentId` whose `removed` slot the entity joins. Must run before
+    /// [`Self::despawn`] clears the signature.
     pub(crate) fn record_despawn_events(&mut self, entity: EntityId) {
-        let pending = &mut self.change_log.pending;
-        if let Some(types) = self.entity_tracked_types.remove(&entity) {
-            for type_id in types {
-                pending
-                    .per_component
-                    .entry(type_id)
-                    .or_default()
-                    .removed
-                    .insert(entity);
-            }
+        let mut tracked_present = self.signature(entity) & self.tracked_mask;
+        while tracked_present != 0 {
+            let id = tracked_present.trailing_zeros() as usize;
+            self.change_log.pending.per_component[id]
+                .removed
+                .insert(entity);
+            tracked_present &= tracked_present - 1; // clear the lowest set bit
         }
-        pending.despawned.insert(entity);
+        self.change_log.pending.despawned.insert(entity);
     }
 
     /// Records a single `(component, entity)` transition produced by the apply step.
@@ -550,15 +537,13 @@ impl World {
         entity: EntityId,
         was_present: bool,
     ) {
-        if !self.tracked.contains(&type_id) {
+        let Some(id) = self.component_id(type_id) else {
+            return;
+        };
+        if !self.is_tracked(id) {
             return;
         }
-        let events = self
-            .change_log
-            .pending
-            .per_component
-            .entry(type_id)
-            .or_default();
+        let events = &mut self.change_log.pending.per_component[id.0 as usize];
         if was_present {
             events.changed.insert(entity);
         } else {
@@ -570,14 +555,13 @@ impl World {
     /// when the component was present pre-apply (the apply loop already discriminates).
     /// No-op for untracked types.
     pub(crate) fn record_remove_event(&mut self, type_id: TypeId, entity: EntityId) {
-        if !self.tracked.contains(&type_id) {
+        let Some(id) = self.component_id(type_id) else {
+            return;
+        };
+        if !self.is_tracked(id) {
             return;
         }
-        self.change_log
-            .pending
-            .per_component
-            .entry(type_id)
-            .or_default()
+        self.change_log.pending.per_component[id.0 as usize]
             .removed
             .insert(entity);
     }
@@ -588,59 +572,14 @@ impl World {
     pub(crate) fn record_spawn_events(&mut self, entity: EntityId, type_ids: &[TypeId]) {
         self.change_log.pending.spawned.insert(entity);
         for type_id in type_ids {
-            if self.tracked.contains(type_id) {
-                self.change_log
-                    .pending
-                    .per_component
-                    .entry(*type_id)
-                    .or_default()
+            if let Some(id) = self.component_id(*type_id)
+                && self.is_tracked(id)
+            {
+                self.change_log.pending.per_component[id.0 as usize]
                     .added
                     .insert(entity);
             }
         }
-    }
-
-    /// Adds `type_id` to `entity`'s tracked-type list if `type_id` is currently tracked
-    /// and not already present (dedupe per feature 8 D2). No-op for untracked types.
-    /// Used by the despawn fast-path to enumerate which tracked types an entity had
-    /// without iterating every column.
-    pub(crate) fn record_tracked_membership_add(&mut self, type_id: TypeId, entity: EntityId) {
-        if !self.tracked.contains(&type_id) {
-            return;
-        }
-        let types = self.entity_tracked_types.entry(entity).or_default();
-        if !types.contains(&type_id) {
-            types.push(type_id);
-        }
-    }
-
-    /// Removes `type_id` from `entity`'s tracked-type list. No-op for untracked types or
-    /// when the entry doesn't exist. Drops the entity's entry entirely when its list
-    /// goes empty to keep the map proportional to "entities with tracking", not
-    /// "entities that ever had tracking."
-    pub(crate) fn record_tracked_membership_remove(&mut self, type_id: TypeId, entity: EntityId) {
-        if !self.tracked.contains(&type_id) {
-            return;
-        }
-        if let Some(types) = self.entity_tracked_types.get_mut(&entity)
-            && let Some(pos) = types.iter().position(|&t| t == type_id)
-        {
-            types.swap_remove(pos);
-            if types.is_empty() {
-                self.entity_tracked_types.remove(&entity);
-            }
-        }
-    }
-
-    /// Drops the entity's entry from the index and returns the list of tracked types it
-    /// had (or `None` if it had none). Used by both `record_despawn_events` and
-    /// `World::despawn` — the second caller passes through the returned value and
-    /// discards it.
-    pub(crate) fn record_tracked_membership_drop_entity(
-        &mut self,
-        entity: EntityId,
-    ) -> Option<Vec<TypeId>> {
-        self.entity_tracked_types.remove(&entity)
     }
 
     fn allocate_id(&mut self) -> EntityId {
@@ -658,13 +597,17 @@ impl World {
     }
 }
 
-/// Panics with a uniform message if `C` is not in `tracked`. Shared by the bare
-/// `World` / `Query` reads and the pending-side reads.
-pub(crate) fn assert_tracked<C: Component>(tracked: &HashSet<TypeId>) {
-    if !tracked.contains(&TypeId::of::<C>()) {
+/// Resolves `C` to its [`ComponentId`] for a lifecycle read, panicking if `C` is
+/// unregistered (D12) or registered but not tracked. Returns the id so callers index
+/// the change-log buffers directly. Shared by the bare `World` / `Query` reads and the
+/// pending-side reads.
+pub(crate) fn require_tracked_id<C: Component>(world: &World) -> ComponentId {
+    let id = world.require_component_id::<C>();
+    if !world.is_tracked(id) {
         panic!(
             "lifecycle event read on `{name}` requires World::track::<{name}>() first",
             name = std::any::type_name::<C>(),
         );
     }
+    id
 }

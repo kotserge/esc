@@ -264,6 +264,40 @@ fn spawned_emits_entity_and_per_component_added() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 6b — despawn fires `removed` for every tracked component the entity has,
+// and only the tracked ones (the signature & tracked_mask derivation, feature 10
+// step 3). The entity carries two tracked components plus an untracked one.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn despawn_emits_removed_for_each_tracked_component_only() {
+    let mut world = world()
+        .with_tracked::<Position>()
+        .with_tracked::<Velocity>();
+    // Untracked is registered but never tracked, so it must not produce a removed event.
+    let e = world.spawn(
+        ComponentBundle::new()
+            .with(Position(1, 1))
+            .with(Velocity(2, 2))
+            .with(Untracked(3)),
+    );
+
+    let despawn = move |_w: &World| Proposals::from_iter([Proposal::despawn(e)]);
+    let schedule = Schedule::new().with_phase(Phase::new("p").with_system(despawn));
+    schedule.step(&mut world); // events land in pending this tick
+
+    let removed_pos: HashSet<EntityId> = world.pending().removed::<Position>().collect();
+    let removed_vel: HashSet<EntityId> = world.pending().removed::<Velocity>().collect();
+    let despawned: HashSet<EntityId> = world.pending().despawned().collect();
+
+    assert_eq!(removed_pos, HashSet::from([e]));
+    assert_eq!(removed_vel, HashSet::from([e]));
+    assert_eq!(despawned, HashSet::from([e]));
+    // Untracked is never tracked, so it has no `removed` set to read — reading it
+    // would panic; its absence is asserted by the two tracked sets being exactly {e}.
+}
+
+// ---------------------------------------------------------------------------
 // Test 7 — Same-tick consistent snapshot across phases
 // ---------------------------------------------------------------------------
 

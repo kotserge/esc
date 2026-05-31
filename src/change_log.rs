@@ -8,9 +8,8 @@
 
 use crate::component::Component;
 use crate::entity::EntityId;
-use crate::world::{World, assert_tracked};
-use std::any::TypeId;
-use std::collections::{HashMap, HashSet};
+use crate::world::{World, require_tracked_id};
+use std::collections::HashSet;
 
 /// Per-type lifecycle event sets for one component type.
 ///
@@ -33,18 +32,23 @@ impl ComponentEvents {
 
 /// One full snapshot of a tick's lifecycle events. The [`ChangeLog`] holds two of these:
 /// `published` (read by the bare API) and `pending` (being built this tick).
+///
+/// `per_component` is indexed by `ComponentId` (feature 10, step 3): slot `id` holds
+/// the events for the component with that id. Both buffers grow a slot whenever a
+/// component is registered (see [`ChangeLog::register_component`]), so the index space
+/// matches the world's columns exactly.
 #[derive(Default)]
 pub(crate) struct ChangeLogBuffer {
     pub spawned: HashSet<EntityId>,
     pub despawned: HashSet<EntityId>,
-    pub per_component: HashMap<TypeId, ComponentEvents>,
+    pub per_component: Vec<ComponentEvents>,
 }
 
 impl ChangeLogBuffer {
     pub(crate) fn clear(&mut self) {
         self.spawned.clear();
         self.despawned.clear();
-        for events in self.per_component.values_mut() {
+        for events in &mut self.per_component {
             events.clear();
         }
     }
@@ -63,6 +67,16 @@ impl ChangeLog {
     pub(crate) fn swap_and_clear(&mut self) {
         std::mem::swap(&mut self.published, &mut self.pending);
         self.pending.clear();
+    }
+
+    /// Adds a per-component event slot to both buffers, keeping `per_component`
+    /// indexed by `ComponentId` in lockstep with the world's columns. Called by
+    /// [`World::register`](crate::World::register) when it mints a new id.
+    pub(crate) fn register_component(&mut self) {
+        self.published
+            .per_component
+            .push(ComponentEvents::default());
+        self.pending.per_component.push(ComponentEvents::default());
     }
 }
 
@@ -90,15 +104,11 @@ impl<'w> PendingEvents<'w> {
     /// # Panics
     /// Panics if `C` was not registered via [`World::track`](World::track).
     pub fn removed<C: Component>(&self) -> impl Iterator<Item = EntityId> + '_ {
-        let type_id = TypeId::of::<C>();
-        assert_tracked::<C>(&self.world.tracked);
-        self.world
-            .change_log
-            .pending
-            .per_component
-            .get(&type_id)
-            .into_iter()
-            .flat_map(|e| e.removed.iter().copied())
+        let id = require_tracked_id::<C>(self.world);
+        self.world.change_log.pending.per_component[id.0 as usize]
+            .removed
+            .iter()
+            .copied()
     }
 
     /// Iterates the ids of entities despawned so far in the current tick via a `Despawn`

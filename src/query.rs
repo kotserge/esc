@@ -3,9 +3,9 @@
 use crate::{
     change_log::ChangeLogBuffer,
     column::ErasedColumn,
-    component::Component,
+    component::{Component, ComponentId},
     entity::EntityId,
-    world::{World, assert_tracked},
+    world::{World, require_tracked_id},
 };
 use std::any::TypeId;
 
@@ -27,13 +27,14 @@ pub struct Query<'w> {
 
 /// One lifecycle-event filter on a [`Query`]. Tagged with the source buffer (published vs
 /// pending) and the event kind (added vs changed) — the same `QueryIter` code path
-/// intersects against either buffer.
+/// intersects against either buffer. Carries the resolved [`ComponentId`] so matching
+/// indexes the change-log buffer directly (feature 10, step 3).
 #[derive(Clone, Copy)]
 pub(crate) enum EventFilter {
-    PublishedAdded(TypeId),
-    PublishedChanged(TypeId),
-    PendingAdded(TypeId),
-    PendingChanged(TypeId),
+    PublishedAdded(ComponentId),
+    PublishedChanged(ComponentId),
+    PendingAdded(ComponentId),
+    PendingChanged(ComponentId),
 }
 
 impl<'w> Query<'w> {
@@ -78,10 +79,8 @@ impl<'w> Query<'w> {
     /// Panics if `C` was not registered via [`World::track`](crate::World::track).
     #[must_use]
     pub fn added<C: Component>(mut self) -> Self {
-        let type_id = TypeId::of::<C>();
-        assert_tracked::<C>(&self.world.tracked);
-        self.event_filters
-            .push(EventFilter::PublishedAdded(type_id));
+        let id = require_tracked_id::<C>(self.world);
+        self.event_filters.push(EventFilter::PublishedAdded(id));
         self
     }
 
@@ -93,10 +92,8 @@ impl<'w> Query<'w> {
     /// Panics if `C` was not registered via [`World::track`](crate::World::track).
     #[must_use]
     pub fn changed<C: Component>(mut self) -> Self {
-        let type_id = TypeId::of::<C>();
-        assert_tracked::<C>(&self.world.tracked);
-        self.event_filters
-            .push(EventFilter::PublishedChanged(type_id));
+        let id = require_tracked_id::<C>(self.world);
+        self.event_filters.push(EventFilter::PublishedChanged(id));
         self
     }
 
@@ -128,11 +125,8 @@ impl<'w> PendingQuery<'w> {
     /// Panics if `C` was not registered via [`World::track`](crate::World::track).
     #[must_use]
     pub fn added<C: Component>(mut self) -> Query<'w> {
-        let type_id = TypeId::of::<C>();
-        assert_tracked::<C>(&self.query.world.tracked);
-        self.query
-            .event_filters
-            .push(EventFilter::PendingAdded(type_id));
+        let id = require_tracked_id::<C>(self.query.world);
+        self.query.event_filters.push(EventFilter::PendingAdded(id));
         self.query
     }
 
@@ -142,11 +136,10 @@ impl<'w> PendingQuery<'w> {
     /// Panics if `C` was not registered via [`World::track`](crate::World::track).
     #[must_use]
     pub fn changed<C: Component>(mut self) -> Query<'w> {
-        let type_id = TypeId::of::<C>();
-        assert_tracked::<C>(&self.query.world.tracked);
+        let id = require_tracked_id::<C>(self.query.world);
         self.query
             .event_filters
-            .push(EventFilter::PendingChanged(type_id));
+            .push(EventFilter::PendingChanged(id));
         self.query
     }
 }
@@ -278,28 +271,28 @@ impl<'w> QueryIter<'w> {
 }
 
 fn event_filter_matches(world: &World, filter: EventFilter, entity: EntityId) -> bool {
-    let (buffer, type_id, kind) = match filter {
-        EventFilter::PublishedAdded(t) => (&world.change_log.published, t, EventKind::Added),
-        EventFilter::PublishedChanged(t) => (&world.change_log.published, t, EventKind::Changed),
-        EventFilter::PendingAdded(t) => (&world.change_log.pending, t, EventKind::Added),
-        EventFilter::PendingChanged(t) => (&world.change_log.pending, t, EventKind::Changed),
+    let (buffer, id, kind) = match filter {
+        EventFilter::PublishedAdded(id) => (&world.change_log.published, id, EventKind::Added),
+        EventFilter::PublishedChanged(id) => (&world.change_log.published, id, EventKind::Changed),
+        EventFilter::PendingAdded(id) => (&world.change_log.pending, id, EventKind::Added),
+        EventFilter::PendingChanged(id) => (&world.change_log.pending, id, EventKind::Changed),
     };
-    buffer_contains(buffer, type_id, kind, entity)
+    buffer_contains(buffer, id, kind, entity)
 }
 
 fn buffer_contains(
     buffer: &ChangeLogBuffer,
-    type_id: TypeId,
+    id: ComponentId,
     kind: EventKind,
     entity: EntityId,
 ) -> bool {
-    buffer
-        .per_component
-        .get(&type_id)
-        .is_some_and(|events| match kind {
-            EventKind::Added => events.added.contains(&entity),
-            EventKind::Changed => events.changed.contains(&entity),
-        })
+    // The id came from `require_tracked_id`, so it indexes a real slot (both buffers
+    // grow at register).
+    let events = &buffer.per_component[id.0 as usize];
+    match kind {
+        EventKind::Added => events.added.contains(&entity),
+        EventKind::Changed => events.changed.contains(&entity),
+    }
 }
 
 #[derive(Clone, Copy)]
