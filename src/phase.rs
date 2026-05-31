@@ -10,7 +10,7 @@
 //! sequentially, and phase B sees the fully-mutated world produced by phase A.
 
 use crate::{
-    component::{Component, ComponentBundle},
+    component::{Component, ComponentBundle, ComponentId},
     entity::EntityId,
     erased::{
         AnyComponent, Erased, ErasedChange, ErasedChanges, ErasedMutSystem, ErasedReducer,
@@ -352,43 +352,56 @@ impl Phase {
             world.despawn(*entity);
         }
 
+        // Resolve each reducer to its column's `ComponentId` once per step (≤ M entries),
+        // so the reduce/apply passes index an array by id instead of hashing a `TypeId`
+        // for every group's reducer lookup, `current` fetch, and apply ops.
+        let mut reducer_by_id: Vec<Option<&Arc<dyn ErasedReducer>>> =
+            vec![None; world.columns.len()];
+        for (type_id, reducer) in &self.reducers {
+            if let Some(cid) = world.component_id(*type_id) {
+                reducer_by_id[cid.0 as usize] = Some(reducer);
+            }
+        }
+
         let resolved: Vec<_> = if self.parallel_reduce {
             run_reduce_parallel(
                 by_component.into_iter().collect(),
                 world,
                 &self.name,
-                &self.reducers,
+                &reducer_by_id,
                 self.default_strategy,
             )
         } else {
             by_component
                 .into_iter()
                 .map(|((type_id, entity), changes)| {
+                    let id = world.require_component_id_for(type_id);
+                    let current = world.raw_get_by_id(id, entity);
                     let next = dispatch_reducer(
+                        id,
                         type_id,
-                        entity,
                         changes,
-                        world,
+                        current,
                         &self.name,
-                        &self.reducers,
+                        &reducer_by_id,
                         self.default_strategy,
                     );
-                    (type_id, entity, next)
+                    (id, entity, next)
                 })
                 .collect()
         };
 
-        for (type_id, entity, next) in resolved {
-            let was_present = world.column(&type_id).is_some_and(|c| c.contains(entity));
+        for (id, entity, next) in resolved {
+            let was_present = world.contains_by_id(id, entity);
             match next {
                 Some(value) => {
-                    world.raw_insert_component(type_id, entity, value);
-                    world.record_set_event(type_id, entity, was_present);
+                    world.raw_insert_by_id(id, entity, value);
+                    world.record_set_event_by_id(id, entity, was_present);
                 }
                 None => {
-                    world.raw_remove_component(type_id, entity);
+                    world.raw_remove_by_id(id, entity);
                     if was_present {
-                        world.record_remove_event(type_id, entity);
+                        world.record_remove_event_by_id(id, entity);
                     }
                 }
             }
@@ -405,19 +418,19 @@ impl Phase {
     }
 }
 
-/// Looks up the reducer for `type_id`, falling back to the phase's default strategy. Used
-/// by both the serial and parallel reduce paths.
+/// Reduces one group: fetches `current` by [`ComponentId`], picks the id-indexed reducer
+/// (falling back to the phase's default strategy), and panics naming `type_id` when
+/// neither exists. Used by both the serial and parallel reduce paths.
 fn dispatch_reducer(
+    id: ComponentId,
     type_id: TypeId,
-    entity: EntityId,
     changes: ErasedChanges,
-    world: &World,
+    current: Option<&(dyn Any + Send + Sync)>,
     phase_name: &str,
-    reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,
+    reducer_by_id: &[Option<&Arc<dyn ErasedReducer>>],
     default_strategy: Option<DefaultStrategy>,
 ) -> Option<AnyComponent> {
-    let current = world.raw_get_component(&type_id, entity);
-    match reducers.get(&type_id) {
+    match reducer_by_id[id.0 as usize] {
         Some(reducer) => reducer.reduce(current, changes),
         None => match default_strategy {
             Some(strategy) => strategy.reduce(current, changes),
@@ -493,26 +506,28 @@ fn run_reduce_parallel(
     groups: Vec<((TypeId, EntityId), ErasedChanges)>,
     world: &World,
     phase_name: &str,
-    reducers: &HashMap<TypeId, Arc<dyn ErasedReducer>>,
+    reducer_by_id: &[Option<&Arc<dyn ErasedReducer>>],
     default_strategy: Option<DefaultStrategy>,
-) -> Vec<(TypeId, EntityId, Option<AnyComponent>)> {
+) -> Vec<(ComponentId, EntityId, Option<AnyComponent>)> {
     use rayon::prelude::*;
 
-    type ReduceResult = (TypeId, EntityId, Option<AnyComponent>);
+    type ReduceResult = (ComponentId, EntityId, Option<AnyComponent>);
     let results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> = groups
         .into_par_iter()
         .map(|((type_id, entity), changes)| {
             catch_unwind(AssertUnwindSafe(|| {
+                let id = world.require_component_id_for(type_id);
+                let current = world.raw_get_by_id(id, entity);
                 let resolved = dispatch_reducer(
+                    id,
                     type_id,
-                    entity,
                     changes,
-                    world,
+                    current,
                     phase_name,
-                    reducers,
+                    reducer_by_id,
                     default_strategy,
                 );
-                (type_id, entity, resolved)
+                (id, entity, resolved)
             }))
         })
         .collect();

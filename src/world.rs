@@ -180,7 +180,7 @@ impl World {
 
     /// As [`require_component_id`](Self::require_component_id) but from a `TypeId`
     /// (proposal-driven `Set` / `Remove` / `Spawn`, which don't name `C`).
-    fn require_component_id_for(&self, type_id: TypeId) -> ComponentId {
+    pub(crate) fn require_component_id_for(&self, type_id: TypeId) -> ComponentId {
         self.component_id(type_id).unwrap_or_else(|| {
             panic!(
                 "a proposal targets an unregistered component type {type_id:?}; \
@@ -482,15 +482,37 @@ impl World {
         Some(self.columns[id.0 as usize].as_ref())
     }
 
-    pub(crate) fn raw_get_component(
+    /// Whether `entity` has the component with [`ComponentId`] `id`. The by-id sibling of
+    /// [`contains`](Self::contains) for the apply pass, which has already resolved the id.
+    pub(crate) fn contains_by_id(&self, id: ComponentId, entity: EntityId) -> bool {
+        self.columns[id.0 as usize].contains(entity)
+    }
+
+    /// Borrows `entity`'s value in the column with [`ComponentId`] `id`, or `None` if
+    /// absent. The reduce pass's `current` fetch, by id — no `TypeId` hash per group.
+    pub(crate) fn raw_get_by_id(
         &self,
-        type_id: &TypeId,
+        id: ComponentId,
         entity: EntityId,
     ) -> Option<&(dyn Any + Send + Sync)> {
-        let id = self.component_id(*type_id)?;
         self.columns[id.0 as usize].get_any(entity)
     }
 
+    /// Inserts `value` into the column with [`ComponentId`] `id` and sets the signature
+    /// bit. The apply pass resolves the id once and calls this directly.
+    pub(crate) fn raw_insert_by_id(
+        &mut self,
+        id: ComponentId,
+        entity: EntityId,
+        value: AnyComponent,
+    ) {
+        self.columns[id.0 as usize].insert_erased(entity, value);
+        self.set_signature_bit(entity, id);
+    }
+
+    /// `TypeId` entry point for [`spawn`](Self::spawn), whose bundle parts carry `TypeId`s.
+    /// Resolves the id (panicking on an unregistered type) then delegates to
+    /// [`raw_insert_by_id`](Self::raw_insert_by_id).
     pub(crate) fn raw_insert_component(
         &mut self,
         type_id: TypeId,
@@ -498,15 +520,17 @@ impl World {
         value: AnyComponent,
     ) {
         let id = self.require_component_id_for(type_id);
-        self.columns[id.0 as usize].insert_erased(entity, value);
-        self.set_signature_bit(entity, id);
+        self.raw_insert_by_id(id, entity, value);
     }
 
-    pub(crate) fn raw_remove_component(&mut self, type_id: TypeId, entity: EntityId) {
-        let id = self.require_component_id_for(type_id);
-        if self.columns[id.0 as usize].remove(entity) {
+    /// Removes `entity` from the column with [`ComponentId`] `id`, clearing the signature
+    /// bit. Returns whether a value was present.
+    pub(crate) fn raw_remove_by_id(&mut self, id: ComponentId, entity: EntityId) -> bool {
+        let removed = self.columns[id.0 as usize].remove(entity);
+        if removed {
             self.clear_signature_bit(entity, id);
         }
+        removed
     }
 
     /// Records the lifecycle events for a despawn — per-tracked-type `removed` for every
@@ -528,18 +552,16 @@ impl World {
         self.change_log.pending.despawned.insert(entity);
     }
 
-    /// Records a single `(component, entity)` transition produced by the apply step.
-    /// `was_present` is the component's presence on `entity` *before* the apply mutation;
-    /// `false` writes to `added`, `true` writes to `changed`. No-op for untracked types.
-    pub(crate) fn record_set_event(
+    /// Records a single `(component, entity)` transition produced by the apply step, by
+    /// [`ComponentId`]. `was_present` is the component's presence on `entity` *before* the
+    /// apply mutation; `false` writes to `added`, `true` writes to `changed`. No-op for
+    /// untracked types.
+    pub(crate) fn record_set_event_by_id(
         &mut self,
-        type_id: TypeId,
+        id: ComponentId,
         entity: EntityId,
         was_present: bool,
     ) {
-        let Some(id) = self.component_id(type_id) else {
-            return;
-        };
         if !self.is_tracked(id) {
             return;
         }
@@ -551,13 +573,10 @@ impl World {
         }
     }
 
-    /// Records a `(Some -> None)` transition in the apply loop. Caller must only invoke
-    /// when the component was present pre-apply (the apply loop already discriminates).
-    /// No-op for untracked types.
-    pub(crate) fn record_remove_event(&mut self, type_id: TypeId, entity: EntityId) {
-        let Some(id) = self.component_id(type_id) else {
-            return;
-        };
+    /// Records a `(Some -> None)` transition in the apply loop, by [`ComponentId`]. Caller
+    /// must only invoke when the component was present pre-apply (the apply loop already
+    /// discriminates). No-op for untracked types.
+    pub(crate) fn record_remove_event_by_id(&mut self, id: ComponentId, entity: EntityId) {
         if !self.is_tracked(id) {
             return;
         }
