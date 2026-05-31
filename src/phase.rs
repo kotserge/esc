@@ -306,11 +306,13 @@ impl Phase {
             Err(payload) => resume_unwind(payload),
         };
 
-        // Pre-size by_component from the proposal count (an upper bound on the group
-        // count) so the map never grows/rehashes mid-build (idea-3 D4 D1b).
-        let total_proposals: usize = batches.iter().map(Proposals::len).sum();
-        let mut by_component: HashMap<(TypeId, EntityId), ErasedChanges> =
-            HashMap::with_capacity(total_proposals);
+        // Bucket each Set/Remove by its column's `ComponentId` (an array index, no
+        // compound-key hash); spawns/despawns are gathered as before. Resolving the id
+        // here is the one registry lookup per proposal — the rest of the pipeline is
+        // keyed by id. An unregistered type panics here, as it did at apply before.
+        let mut buckets: Vec<TypeBucket> = (0..world.columns.len())
+            .map(|_| TypeBucket::default())
+            .collect();
         let mut spawns: Vec<ComponentBundle> = Vec::new();
         let mut despawns: HashSet<EntityId> = HashSet::new();
         let mut proposals = 0usize;
@@ -324,16 +326,16 @@ impl Phase {
                         type_id,
                         value,
                     } => {
-                        by_component
-                            .entry((type_id, entity))
-                            .or_default()
-                            .push(ErasedChange::Set(value));
+                        let id = world.require_component_id_for(type_id);
+                        let bucket = &mut buckets[id.0 as usize];
+                        bucket.type_id = Some(type_id);
+                        bucket.changes.push((entity, ErasedChange::Set(value)));
                     }
                     ProposalKind::Remove { entity, type_id } => {
-                        by_component
-                            .entry((type_id, entity))
-                            .or_default()
-                            .push(ErasedChange::Remove);
+                        let id = world.require_component_id_for(type_id);
+                        let bucket = &mut buckets[id.0 as usize];
+                        bucket.type_id = Some(type_id);
+                        bucket.changes.push((entity, ErasedChange::Remove));
                     }
                     ProposalKind::Spawn { bundle } => spawns.push(bundle),
                     ProposalKind::Despawn { entity } => {
@@ -343,8 +345,9 @@ impl Phase {
             }
         }
 
-        by_component.retain(|(_, entity), _| !despawns.contains(entity) && world.exists(*entity));
-        let groups = by_component.len();
+        // Despawn before grouping: a despawn's `swap_remove` shifts dense slots, so the
+        // slot-keyed grouping below must see the final post-despawn layout. Record the
+        // lifecycle events first (they read the pre-despawn signature), then despawn.
         for entity in &despawns {
             world.record_despawn_events(*entity);
         }
@@ -353,8 +356,7 @@ impl Phase {
         }
 
         // Resolve each reducer to its column's `ComponentId` once per step (≤ M entries),
-        // so the reduce/apply passes index an array by id instead of hashing a `TypeId`
-        // for every group's reducer lookup, `current` fetch, and apply ops.
+        // so reduce/apply index an array by id instead of hashing a `TypeId` per group.
         let mut reducer_by_id: Vec<Option<&Arc<dyn ErasedReducer>>> =
             vec![None; world.columns.len()];
         for (type_id, reducer) in &self.reducers {
@@ -363,44 +365,116 @@ impl Phase {
             }
         }
 
-        let resolved: Vec<_> = if self.parallel_reduce {
-            run_reduce_parallel(
-                by_component.into_iter().collect(),
-                world,
-                &self.name,
-                &reducer_by_id,
-                self.default_strategy,
-            )
-        } else {
-            by_component
-                .into_iter()
-                .map(|((type_id, entity), changes)| {
-                    let id = world.require_component_id_for(type_id);
-                    let current = world.raw_get_by_id(id, entity);
-                    let next = dispatch_reducer(
-                        id,
-                        type_id,
-                        changes,
-                        current,
-                        &self.name,
-                        &reducer_by_id,
-                        self.default_strategy,
-                    );
-                    (id, entity, next)
-                })
-                .collect()
-        };
+        // Group changes per (component, entity) without a compound-key hash. Updates
+        // (entity already holds the component) route through the column's array-indexed
+        // sparse slot and accumulate via a generation-stamped scratch — reused across
+        // buckets and bumped per bucket, so its clear cost is O(touched), not O(column).
+        // The rare adds (a live entity gaining the component) have no slot, so they group
+        // through a small per-bucket map sized by distinct adds. slot-present ⟹ live
+        // (despawn cleared dead entities' slots), so the drop-against-despawn check is
+        // only needed on the add path.
+        let max_column = world.columns.iter().map(|c| c.len()).max().unwrap_or(0);
+        let mut seen = vec![0u32; max_column];
+        let mut group_at = vec![0u32; max_column];
+        let mut epoch = 0u32;
+        let mut grouped: Vec<Grouped> = Vec::new();
 
-        for (id, entity, next) in resolved {
-            let was_present = world.contains_by_id(id, entity);
+        for (index, bucket) in buckets.into_iter().enumerate() {
+            if bucket.changes.is_empty() {
+                continue;
+            }
+            let id = ComponentId(index as u16);
+            let type_id = bucket
+                .type_id
+                .expect("a non-empty bucket carries its type id");
+            let column = world.columns[index].as_ref();
+            epoch += 1;
+            let mut adds: HashMap<EntityId, usize> = HashMap::new();
+            for (entity, change) in bucket.changes {
+                match column.slot_of_erased(entity) {
+                    Some(slot) => {
+                        if seen[slot] == epoch {
+                            grouped[group_at[slot] as usize].changes.push(change);
+                        } else {
+                            seen[slot] = epoch;
+                            group_at[slot] = grouped.len() as u32;
+                            let mut changes = ErasedChanges::default();
+                            changes.push(change);
+                            grouped.push(Grouped {
+                                id,
+                                type_id,
+                                entity,
+                                was_update: true,
+                                changes,
+                            });
+                        }
+                    }
+                    None => {
+                        if !world.exists(entity) {
+                            continue; // Set/Remove to a despawned or never-existent entity.
+                        }
+                        match adds.get(&entity) {
+                            Some(&gi) => grouped[gi].changes.push(change),
+                            None => {
+                                adds.insert(entity, grouped.len());
+                                let mut changes = ErasedChanges::default();
+                                changes.push(change);
+                                grouped.push(Grouped {
+                                    id,
+                                    type_id,
+                                    entity,
+                                    was_update: false,
+                                    changes,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let groups = grouped.len();
+
+        let resolved: Vec<(ComponentId, EntityId, bool, Option<AnyComponent>)> =
+            if self.parallel_reduce {
+                run_reduce_parallel(
+                    grouped,
+                    world,
+                    &self.name,
+                    &reducer_by_id,
+                    self.default_strategy,
+                )
+            } else {
+                grouped
+                    .into_iter()
+                    .map(|g| {
+                        let current = world.raw_get_by_id(g.id, g.entity);
+                        let next = dispatch_reducer(
+                            g.id,
+                            g.type_id,
+                            g.changes,
+                            current,
+                            &self.name,
+                            &reducer_by_id,
+                            self.default_strategy,
+                        );
+                        (g.id, g.entity, g.was_update, next)
+                    })
+                    .collect()
+            };
+
+        for (id, entity, was_update, next) in resolved {
             match next {
                 Some(value) => {
                     world.raw_insert_by_id(id, entity, value);
-                    world.record_set_event_by_id(id, entity, was_present);
+                    // `was_update` is the pre-apply presence: update ⟹ changed, add ⟹ added.
+                    world.record_set_event_by_id(id, entity, was_update);
                 }
                 None => {
-                    world.raw_remove_by_id(id, entity);
-                    if was_present {
+                    // Only an update can transition to absent; an add resolving to `None`
+                    // never had a slot, so there is nothing to remove and no event.
+                    if was_update {
+                        world.raw_remove_by_id(id, entity);
                         world.record_remove_event_by_id(id, entity);
                     }
                 }
@@ -418,9 +492,30 @@ impl Phase {
     }
 }
 
-/// Reduces one group: fetches `current` by [`ComponentId`], picks the id-indexed reducer
-/// (falling back to the phase's default strategy), and panics naming `type_id` when
-/// neither exists. Used by both the serial and parallel reduce paths.
+/// A component type's collected `Set`/`Remove` changes for a step, bucketed by
+/// `ComponentId`. `type_id` is stamped on first push (used only for the no-reducer
+/// panic message); an empty bucket is skipped before it is ever read.
+#[derive(Default)]
+struct TypeBucket {
+    type_id: Option<TypeId>,
+    changes: Vec<(EntityId, ErasedChange)>,
+}
+
+/// One reduction group: every change for a single `(component, entity)` this step, with
+/// `was_update` recording whether the entity already held the component (its dense slot
+/// existed — an update) or is gaining it (an add). The reducer's pre-apply presence, and
+/// thus the added-vs-changed lifecycle split, follows from this flag.
+struct Grouped {
+    id: ComponentId,
+    type_id: TypeId,
+    entity: EntityId,
+    was_update: bool,
+    changes: ErasedChanges,
+}
+
+/// Reduces one group from its accumulated `changes` and pre-fetched `current`: picks the
+/// id-indexed reducer (falling back to the phase's default strategy), panicking and naming
+/// `type_id` when neither exists. Used by both the serial and parallel reduce paths.
 fn dispatch_reducer(
     id: ComponentId,
     type_id: TypeId,
@@ -499,35 +594,35 @@ fn run_systems_parallel(
     out
 }
 
-/// Reduces `groups` concurrently via rayon's work-stealing pool. One task per group;
+/// Reduces `grouped` concurrently via rayon's work-stealing pool. One task per group;
 /// returns the resolved values in arbitrary order (apply does not depend on order).
+/// Each task reads its `current` from the shared `&World` (immutable column access).
 /// Re-raises the first panic after the join.
 fn run_reduce_parallel(
-    groups: Vec<((TypeId, EntityId), ErasedChanges)>,
+    grouped: Vec<Grouped>,
     world: &World,
     phase_name: &str,
     reducer_by_id: &[Option<&Arc<dyn ErasedReducer>>],
     default_strategy: Option<DefaultStrategy>,
-) -> Vec<(ComponentId, EntityId, Option<AnyComponent>)> {
+) -> Vec<(ComponentId, EntityId, bool, Option<AnyComponent>)> {
     use rayon::prelude::*;
 
-    type ReduceResult = (ComponentId, EntityId, Option<AnyComponent>);
-    let results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> = groups
+    type ReduceResult = (ComponentId, EntityId, bool, Option<AnyComponent>);
+    let results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> = grouped
         .into_par_iter()
-        .map(|((type_id, entity), changes)| {
+        .map(|g| {
             catch_unwind(AssertUnwindSafe(|| {
-                let id = world.require_component_id_for(type_id);
-                let current = world.raw_get_by_id(id, entity);
+                let current = world.raw_get_by_id(g.id, g.entity);
                 let resolved = dispatch_reducer(
-                    id,
-                    type_id,
-                    changes,
+                    g.id,
+                    g.type_id,
+                    g.changes,
                     current,
                     phase_name,
                     reducer_by_id,
                     default_strategy,
                 );
-                (id, entity, resolved)
+                (g.id, g.entity, g.was_update, resolved)
             }))
         })
         .collect();

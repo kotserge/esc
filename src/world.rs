@@ -482,12 +482,6 @@ impl World {
         Some(self.columns[id.0 as usize].as_ref())
     }
 
-    /// Whether `entity` has the component with [`ComponentId`] `id`. The by-id sibling of
-    /// [`contains`](Self::contains) for the apply pass, which has already resolved the id.
-    pub(crate) fn contains_by_id(&self, id: ComponentId, entity: EntityId) -> bool {
-        self.columns[id.0 as usize].contains(entity)
-    }
-
     /// Borrows `entity`'s value in the column with [`ComponentId`] `id`, or `None` if
     /// absent. The reduce pass's `current` fetch, by id — no `TypeId` hash per group.
     pub(crate) fn raw_get_by_id(

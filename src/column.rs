@@ -47,6 +47,11 @@ pub(crate) trait ErasedColumn: Send + Sync {
     /// range — only ever called with a position the iterator just produced.
     fn get_any_at(&self, index: usize) -> &(dyn Any + Send + Sync);
 
+    /// The dense slot for `entity`, or `None` if absent. The array-indexed sparse-set
+    /// lookup (validating the full id, generation included), exposed so the apply pass
+    /// can group changes per entity by their dense slot without hashing the `EntityId`.
+    fn slot_of_erased(&self, entity: EntityId) -> Option<usize>;
+
     /// A mutable `dyn Any` view of the whole column, so the `C`-aware
     /// `World::insert` / `World::remove` can downcast back to `TypedColumn<C>` and
     /// use the typed, previous-value-returning paths without re-boxing.
@@ -167,6 +172,10 @@ impl<C: Component> ErasedColumn for TypedColumn<C> {
 
     fn get_any_at(&self, index: usize) -> &(dyn Any + Send + Sync) {
         &self.dense[index] as &(dyn Any + Send + Sync)
+    }
+
+    fn slot_of_erased(&self, entity: EntityId) -> Option<usize> {
+        self.slot_of(entity)
     }
 
     fn as_any_mut(&mut self) -> &mut (dyn Any + Send + Sync) {
