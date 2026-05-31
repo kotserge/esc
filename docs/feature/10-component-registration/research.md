@@ -38,7 +38,7 @@ process-global registry — clean multi-world isolation, deterministic per-world
 layout, no global lock. (Global lazy ids were considered for D2's boundary
 resolution but rejected — see D2.)
 
-> Note:
+> Note: ok
 
 ### D2 — Boundary resolution: how `C` becomes a `ComponentId` (the crux)
 
@@ -67,7 +67,7 @@ ComponentId` needs the per-world registry. Options:
 into an L1-resident registry (cheap), and the full win (array routing + bitsets)
 still lands. Promote to (b) only if the resolution hash shows up in the re-measure.
 
-> Note:
+> Note: ok
 
 ### D3 — `register` API + unregistered-type policy
 
@@ -81,7 +81,7 @@ was considered — but proposal-driven `Set` reaches the pipeline without `C` in
 scope, so it would reintroduce the very hack we're removing. Explicit registration is
 the predictable, hack-free choice.)
 
-> Note:
+> Note: ok
 
 ### D4 — Storage + erasure simplification
 
@@ -94,7 +94,7 @@ the predictable, hack-free choice.)
   its column constructor" was a workaround for the absence of registration). Net: the
   erasure layer gets simpler.
 
-> Note:
+> Note: ok
 
 ### D5 — Pipeline keyed by `ComponentId` (subsumes D5 rung (a))
 
@@ -106,7 +106,7 @@ read `current`, `was_present`, and insert all via `columns[cid]` (array) + the s
 index — zero `TypeId` hashing in the loop. Grouping/LWW-order/lifecycle semantics
 preserved exactly as rung (a)'s research specified.
 
-> Note:
+> Note: ok
 
 ### D6 — Bitset signatures + query rewrite (the read win)
 
@@ -126,7 +126,7 @@ that scales linearly with M today. Candidate set: keep "smallest matching column
 - Lifecycle filters (`added`/`changed`) stay event-set based (D6 below), composed
   with the signature match.
 
-> Note:
+> Note: ok
 
 ### D7 — Lifecycle change-log + tracked index by `ComponentId`
 
@@ -139,7 +139,7 @@ signature, no separate index. **Recommend** keying everything by `ComponentId` a
 folding the tracked index into the signature (a real simplification); fall back to a
 `ComponentId`-keyed index if the signature derivation proves awkward.
 
-> Note:
+> Note: ok
 
 ### D8 — Interaction with D3 / parallelism
 
@@ -148,7 +148,7 @@ fully array-indexed routing. `parallel()` / `parallel_reduce`: the per-`Componen
 column is the natural disjoint parallel unit (replaces today's per-group fan-out);
 confirm mode-independent results. No `Send`/`Sync` change (`ComponentId` is `Copy`).
 
-> Note:
+> Note: ok
 
 ### D9 — Semantics: what changes and what doesn't
 
@@ -159,7 +159,7 @@ mechanism and speed differ. Iteration/apply order becomes **deterministic** (a
 `ComponentId`-ordered `Vec` vs `HashMap` randomization) — an improvement, observable
 only as "order is now stable," which the no-order-guarantee contract permits.
 
-> Note:
+> Note: ok
 
 ### D10 — Measurement + tests
 
