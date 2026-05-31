@@ -1,5 +1,9 @@
 use esc::prelude::*;
 
+fn world() -> World {
+    World::default().with_component::<Position>()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Position {
     x: f32,
@@ -31,7 +35,7 @@ fn position_reducer(current: Option<&Position>, changes: Changes<Position>) -> O
 
 #[test]
 fn single_system_translation_accumulates() {
-    let mut world = World::new();
+    let mut world = world();
     let id = world.spawn(ComponentBundle::new().with(Position::default()));
 
     let schedule = Schedule::new().with_phase(

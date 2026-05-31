@@ -59,7 +59,10 @@ pub(crate) trait ErasedColumn: Send + Sync {
     /// Number of values stored (equal to `entities().len()`).
     fn len(&self) -> usize;
 
-    /// Whether the column holds no values.
+    /// Whether the column holds no values. Retained as the `len`/`is_empty` pair
+    /// (kept after registration made columns permanent, so despawn no longer prunes
+    /// empties).
+    #[allow(dead_code)]
     fn is_empty(&self) -> bool;
 }
 
@@ -145,7 +148,6 @@ impl<C: Component> TypedColumn<C> {
 impl<C: Component> ErasedColumn for TypedColumn<C> {
     fn insert_erased(&mut self, entity: EntityId, value: AnyComponent) -> bool {
         let value = *value
-            .into_any()
             .downcast::<C>()
             .expect("BUG: type-erased column violated");
         self.insert(entity, value).is_some()

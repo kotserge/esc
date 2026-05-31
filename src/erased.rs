@@ -1,7 +1,6 @@
 //! Type-erasure machinery: lets the [`Schedule`](crate::Schedule) store and invoke
 //! reducers and mutable systems without naming concrete component or resource types.
 
-use crate::column::{ErasedColumn, TypedColumn};
 use crate::component::{Changes, Component, ComponentChange};
 use crate::proposal::Proposals;
 use crate::reducer::Reducer;
@@ -11,38 +10,12 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// A type-erased component value, carrying the means to build its dense storage
-/// column (see [`ErasedComponent`]).
-pub(crate) type AnyComponent = Box<dyn ErasedComponent>;
+/// A type-erased component value. With component registration (feature 10) columns
+/// are created at `register::<C>()`, so the apply path no longer needs the value to
+/// carry a column constructor — a plain `Box<dyn Any>` suffices again.
+pub(crate) type AnyComponent = Box<dyn Any + Send + Sync>;
 /// A type-erased resource value.
 pub(crate) type AnyResource = Box<dyn Any + Send + Sync>;
-
-/// A component value with its concrete type erased.
-///
-/// The stored-value counterpart to a bare `Box<dyn Any>`: redefining
-/// [`AnyComponent`] over this trait is what lets the type-erased apply path mint a
-/// [`TypedColumn<C>`] without naming `C` (idea-3 D2, "value carries its column
-/// constructor"). Blanket-implemented for every component type; never implemented
-/// by hand.
-pub(crate) trait ErasedComponent: Send + Sync {
-    /// Consumes the box, yielding the value as `Box<dyn Any>` for downcasting into
-    /// its concrete type (the column's `insert_erased`, the reducer's change
-    /// unpacking).
-    fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync>;
-
-    /// Builds an empty dense column able to store values of this concrete type.
-    fn spawn_empty_column(&self) -> Box<dyn ErasedColumn>;
-}
-
-impl<C: Component> ErasedComponent for C {
-    fn into_any(self: Box<Self>) -> Box<dyn Any + Send + Sync> {
-        self
-    }
-
-    fn spawn_empty_column(&self) -> Box<dyn ErasedColumn> {
-        Box::<TypedColumn<C>>::default()
-    }
-}
 
 /// A [`ComponentChange`] with its concrete type erased.
 pub(crate) enum ErasedChange {
@@ -154,7 +127,6 @@ impl<C: Component, R: Reducer<C>> ErasedReducer for Erased<C, R> {
             .map(|change| match change {
                 ErasedChange::Set(value) => ComponentChange::Set(
                     *value
-                        .into_any()
                         .downcast::<C>()
                         .expect("BUG: type-erased layer violated"),
                 ),
@@ -544,7 +516,7 @@ mod tests {
     /// The `u64` payload of a `Set`, or `None` for a `Remove` — for order checks.
     fn val(change: ErasedChange) -> Option<u64> {
         match change {
-            ErasedChange::Set(b) => Some(*b.into_any().downcast::<u64>().unwrap()),
+            ErasedChange::Set(b) => Some(*b.downcast::<u64>().unwrap()),
             ErasedChange::Remove => None,
         }
     }

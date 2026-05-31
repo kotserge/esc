@@ -16,9 +16,11 @@ fn lww(_current: Option<&Marker>, changes: Changes<Marker>) -> Option<Marker> {
 
 fn build_world(n: usize, tracked: bool) -> (World, Vec<EntityId>) {
     let mut world = if tracked {
-        World::new().with_tracked::<Marker>()
-    } else {
         World::new()
+            .with_component::<Marker>()
+            .with_tracked::<Marker>()
+    } else {
+        World::new().with_component::<Marker>()
     };
     let ids: Vec<EntityId> = (0..n)
         .map(|_| world.spawn(ComponentBundle::new().with(Marker)))

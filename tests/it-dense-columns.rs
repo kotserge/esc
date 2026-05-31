@@ -8,6 +8,13 @@
 //! is `pub(crate)`; everything here is observed via `World` / `Query` / `Schedule`.
 
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default()
+        .with_component::<Position>()
+        .with_component::<Velocity>()
+        .with_component::<Counter>()
+}
 use std::collections::HashSet;
 
 #[derive(Debug, PartialEq)]
@@ -31,7 +38,7 @@ fn lww_position(_current: Option<&Position>, changes: Changes<Position>) -> Opti
 
 #[test]
 fn despawn_empties_column_then_respawn_recreates_it() {
-    let mut world = World::new();
+    let mut world = world();
     let e1 = world.spawn(ComponentBundle::new().with(Position(1)));
     let e2 = world.spawn(ComponentBundle::new().with(Position(2)));
 
@@ -50,7 +57,7 @@ fn despawn_empties_column_then_respawn_recreates_it() {
 
 #[test]
 fn swap_remove_through_schedule_keeps_survivors_addressable() {
-    let mut world = World::new();
+    let mut world = world();
     let e1 = world.spawn(ComponentBundle::new().with(Position(10)));
     let e2 = world.spawn(ComponentBundle::new().with(Position(20)));
     let e3 = world.spawn(ComponentBundle::new().with(Position(30)));
@@ -82,7 +89,7 @@ fn swap_remove_through_schedule_keeps_survivors_addressable() {
 
 #[test]
 fn interleaved_churn_then_two_component_query_returns_survivors() {
-    let mut world = World::new();
+    let mut world = world();
     let keep_a = world.spawn(ComponentBundle::new().with(Position(1)).with(Velocity(1)));
     let drop_it = world.spawn(ComponentBundle::new().with(Position(2)).with(Velocity(2)));
     let keep_b = world.spawn(ComponentBundle::new().with(Position(3)).with(Velocity(3)));
@@ -132,7 +139,7 @@ fn reducer_sees_inline_current_across_ticks() {
         Some(Counter(total))
     }
 
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new());
     let increment = move |_w: &World| Proposals::from_iter([Proposal::set(e, Counter(1))]);
     let schedule = Schedule::new().with_phase(
@@ -150,7 +157,7 @@ fn reducer_sees_inline_current_across_ticks() {
 
 #[test]
 fn lifecycle_events_survive_swap_remove_despawn() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let a = world.spawn(ComponentBundle::new().with(Position(1)));
     let b = world.spawn(ComponentBundle::new().with(Position(2)));
     let c = world.spawn(ComponentBundle::new().with(Position(3)));
@@ -183,7 +190,7 @@ fn lifecycle_events_survive_swap_remove_despawn() {
 
 #[test]
 fn dense_iteration_fast_path_matches_world_get_after_churn() {
-    let mut world = World::new();
+    let mut world = world();
     let ids: Vec<EntityId> = (0i64..6)
         .map(|i| world.spawn(ComponentBundle::new().with(Position(i * 10))))
         .collect();
@@ -210,7 +217,7 @@ fn dense_iteration_fast_path_matches_world_get_after_churn() {
 
 #[test]
 fn two_component_query_reads_candidate_and_noncandidate() {
-    let mut world = World::new();
+    let mut world = world();
     for i in 0i64..4 {
         world.spawn(
             ComponentBundle::new()
@@ -230,7 +237,7 @@ fn two_component_query_reads_candidate_and_noncandidate() {
 
 #[test]
 fn no_with_query_get_uses_fallback() {
-    let mut world = World::new();
+    let mut world = world();
     let a = world.spawn(ComponentBundle::new().with(Position(7)));
     world.spawn(ComponentBundle::new().with(Velocity(9)));
 
@@ -250,7 +257,7 @@ fn no_with_query_get_uses_fallback() {
 
 #[test]
 fn despawned_index_is_reused_with_a_distinct_generation() {
-    let mut world = World::new();
+    let mut world = world();
     let a = world.spawn(ComponentBundle::new().with(Position(1)));
     world.despawn(a);
     // The freed index is reused by the next spawn, but with a bumped generation, so
@@ -279,7 +286,7 @@ fn despawned_index_is_reused_with_a_distinct_generation() {
 
 #[test]
 fn double_despawn_is_a_noop_and_does_not_corrupt_reuse() {
-    let mut world = World::new();
+    let mut world = world();
     let a = world.spawn(ComponentBundle::new().with(Position(1)));
     world.despawn(a);
     world.despawn(a); // second despawn of a stale id must not re-free the index

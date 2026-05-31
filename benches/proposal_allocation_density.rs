@@ -60,7 +60,10 @@ fn lww_medium(_c: Option<&Medium>, changes: Changes<Medium>) -> Option<Medium> {
 const N: usize = 1_000;
 
 fn build_marker() -> (World, Schedule) {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<Marker>()
+        .with_component::<Small>()
+        .with_component::<Medium>();
     let ids: Vec<EntityId> = (0..N)
         .map(|_| world.spawn(ComponentBundle::new().with(Marker)))
         .collect();
@@ -71,7 +74,10 @@ fn build_marker() -> (World, Schedule) {
 }
 
 fn build_small() -> (World, Schedule) {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<Marker>()
+        .with_component::<Small>()
+        .with_component::<Medium>();
     let ids: Vec<EntityId> = (0..N)
         .map(|_| world.spawn(ComponentBundle::new().with(Small(0))))
         .collect();
@@ -86,7 +92,10 @@ fn build_small() -> (World, Schedule) {
 }
 
 fn build_medium() -> (World, Schedule) {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<Marker>()
+        .with_component::<Small>()
+        .with_component::<Medium>();
     let ids: Vec<EntityId> = (0..N)
         .map(|_| world.spawn(ComponentBundle::new().with(Medium([0; 8]))))
         .collect();

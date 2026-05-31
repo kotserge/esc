@@ -379,10 +379,7 @@ impl Phase {
         };
 
         for (type_id, entity, next) in resolved {
-            let was_present = world
-                .columns
-                .get(&type_id)
-                .is_some_and(|c| c.contains(entity));
+            let was_present = world.column(&type_id).is_some_and(|c| c.contains(entity));
             match next {
                 Some(value) => {
                     world.raw_insert_component(type_id, entity, value);

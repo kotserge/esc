@@ -23,7 +23,7 @@ fn heavy(_current: Option<&Value>, changes: Changes<Value>) -> Option<Value> {
 }
 
 fn build_world(n: usize) -> (World, Vec<EntityId>) {
-    let mut world = World::new();
+    let mut world = World::new().with_component::<Value>();
     let ids: Vec<EntityId> = (0..n)
         .map(|i| world.spawn(ComponentBundle::new().with(Value(i as u64))))
         .collect();

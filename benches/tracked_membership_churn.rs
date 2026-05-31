@@ -19,9 +19,11 @@ fn tracked_membership_churn(c: &mut Criterion) {
                 &(n, tracked),
                 |b, &(n, tracked)| {
                     let mut world = if tracked {
-                        World::new().with_tracked::<Marker>()
-                    } else {
                         World::new()
+                            .with_component::<Marker>()
+                            .with_tracked::<Marker>()
+                    } else {
+                        World::new().with_component::<Marker>()
                     };
                     let ids: Vec<EntityId> = (0..n)
                         .map(|_| world.spawn(ComponentBundle::new()))

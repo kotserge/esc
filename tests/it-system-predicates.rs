@@ -1,4 +1,8 @@
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default().with_component::<Counter>()
+}
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -10,7 +14,7 @@ struct Paused;
 
 #[test]
 fn predicate_true_runs_inner_system() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new());
 
     let set_counter = move |_w: &World| Proposals::from_iter([Proposal::set(e, Counter(5))]);
@@ -31,7 +35,7 @@ fn predicate_true_runs_inner_system() {
 
 #[test]
 fn predicate_false_skips_inner_system_body() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Paused);
     let e = world.spawn(ComponentBundle::new());
 
@@ -62,7 +66,7 @@ fn predicate_false_skips_inner_system_body() {
 
 #[test]
 fn nested_when_requires_all_predicates_true() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new());
 
     let set_counter = move |_w: &World| Proposals::from_iter([Proposal::set(e, Counter(7))]);
@@ -94,7 +98,7 @@ fn nested_when_requires_all_predicates_true() {
 
 #[test]
 fn predicate_toggles_per_tick() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new().with(Counter(0)));
 
     let bump = move |w: &World| {
@@ -125,7 +129,7 @@ fn predicate_toggles_per_tick() {
 
 #[test]
 fn composes_with_parallel() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new());
 
     let set_a = move |_w: &World| Proposals::from_iter([Proposal::set(e, Counter(1))]);

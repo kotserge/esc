@@ -98,6 +98,7 @@ impl PhaseReport {
 /// struct Cell;
 ///
 /// let mut world = World::new();
+/// world.register::<Cell>();
 /// world.spawn(ComponentBundle::new().with(Cell));
 /// world.spawn(ComponentBundle::new().with(Cell));
 ///

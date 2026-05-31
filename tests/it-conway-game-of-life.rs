@@ -1,4 +1,10 @@
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default()
+        .with_component::<Position>()
+        .with_component::<Alive>()
+}
 use std::collections::{HashMap, HashSet};
 
 // Components
@@ -38,7 +44,7 @@ fn life(world: &World) -> Proposals {
 
 #[test]
 fn blinker_oscillates_with_period_two() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(GridBounds2D { size: (5, 5) });
 
     for y in 0..5 {

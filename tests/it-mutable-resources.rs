@@ -1,5 +1,9 @@
 use esc::prelude::*;
 
+fn world() -> World {
+    World::default().with_component::<Marker>()
+}
+
 #[derive(Debug, PartialEq)]
 struct Counter(i32);
 
@@ -22,7 +26,7 @@ struct Marker;
 
 #[test]
 fn mut_system_mutates_resource() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
 
     let bump = |_w: &World, c: &mut Counter| {
@@ -41,7 +45,7 @@ fn mut_system_mutates_resource() {
 
 #[test]
 fn mut_system_reads_other_resource_via_world() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
     world.insert_resource(Tag("hello"));
 
@@ -61,7 +65,7 @@ fn mut_system_reads_other_resource_via_world() {
 
 #[test]
 fn phase_b_sees_phase_a_resource_mutation() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(1));
 
     let double = |_w: &World, c: &mut Counter| {
@@ -85,7 +89,7 @@ fn phase_b_sees_phase_a_resource_mutation() {
 
 #[test]
 fn mut_system_proposals_apply_at_phase_end() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
     let entity = world.spawn(ComponentBundle::new());
 
@@ -128,7 +132,7 @@ fn duplicate_mut_registration_panics() {
 #[test]
 #[should_panic(expected = "mutably borrowed by phase 'tick'")]
 fn read_of_locked_resource_panics() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
 
     let bump = |_w: &World, c: &mut Counter| {
@@ -149,7 +153,7 @@ fn read_of_locked_resource_panics() {
 
 #[test]
 fn two_arity_mut_system() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(R1(0));
     world.insert_resource(R2(0));
 
@@ -171,7 +175,7 @@ fn two_arity_mut_system() {
 
 #[test]
 fn four_arity_mut_system() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(R1(0));
     world.insert_resource(R2(0));
     world.insert_resource(R3(0));
@@ -212,7 +216,7 @@ fn multi_arity_overlap_panics() {
 
 #[test]
 fn world_resource_mut_outside_schedule() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(10));
 
     let counter = world.resource_mut::<Counter>().unwrap();
@@ -225,7 +229,7 @@ fn world_resource_mut_outside_schedule() {
 
 #[test]
 fn phase_step_in_isolation_with_mut_system() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
 
     let bump = |_w: &World, c: &mut Counter| {
@@ -243,7 +247,7 @@ fn phase_step_in_isolation_with_mut_system() {
 #[test]
 #[should_panic(expected = "but no such resource is inserted on the world")]
 fn missing_resource_panic_message() {
-    let mut world = World::new();
+    let mut world = world();
     // intentionally no Counter inserted
 
     let bump = |_w: &World, c: &mut Counter| {
@@ -262,7 +266,7 @@ fn missing_resource_panic_message() {
 fn consistency_on_mut_system_panic() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(7));
 
     let boom = |_w: &World, _c: &mut Counter| -> Proposals {
@@ -285,7 +289,7 @@ fn consistency_on_mut_system_panic() {
 fn consistency_on_read_system_panic_releases_lock() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(R1(0));
     world.insert_resource(R2(0));
 

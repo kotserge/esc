@@ -2,6 +2,12 @@
 //! and type-keyed metric producers. Covers `research.md` D12 cases 2–10.
 
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default()
+        .with_component::<Position>()
+        .with_component::<Tag>()
+}
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -16,7 +22,7 @@ struct Tag;
 // D12.2 — cold path is inert: a non-instrumented schedule returns an empty report.
 #[test]
 fn uninstrumented_schedule_returns_empty_report() {
-    let mut world = World::new();
+    let mut world = world();
     let report = Schedule::new()
         .with_phase(
             Phase::new("p")
@@ -34,7 +40,7 @@ fn uninstrumented_schedule_returns_empty_report() {
 // D12.3 — per-phase reports are attributed by name, in registration order.
 #[test]
 fn instrumented_schedule_reports_phases_by_name() {
-    let mut world = World::new();
+    let mut world = world();
     let report = Schedule::new()
         .instrumented()
         .with_phase(
@@ -59,7 +65,7 @@ fn instrumented_schedule_reports_phases_by_name() {
 // D12.4 — counts reflect the apply pass, including the despawn-driven group drop.
 #[test]
 fn phase_report_counts_match_apply_pass() {
-    let mut world = World::new();
+    let mut world = world();
     let e1 = world.spawn(ComponentBundle::new().with(Tag));
     let e2 = world.spawn(ComponentBundle::new().with(Tag));
 
@@ -99,7 +105,7 @@ fn metrics_round_trip_by_type() {
     struct TagCount(usize);
     struct Doubled(usize);
 
-    let mut world = World::new();
+    let mut world = world();
     world.spawn(ComponentBundle::new().with(Tag));
     world.spawn(ComponentBundle::new().with(Tag));
 
@@ -117,7 +123,7 @@ fn metrics_round_trip_by_type() {
 fn duplicate_metric_type_last_registration_wins() {
     struct Count(usize);
 
-    let mut world = World::new();
+    let mut world = world();
     let report = Schedule::new()
         .with_metric(|_w: &World| Count(1))
         .with_metric(|_w: &World| Count(2))
@@ -132,7 +138,7 @@ fn duplicate_metric_type_last_registration_wins() {
 fn with_metric_implies_instrumented() {
     struct Count(usize);
 
-    let mut world = World::new();
+    let mut world = world();
     let report = Schedule::new()
         .with_phase(
             Phase::new("only")
@@ -155,7 +161,7 @@ fn metric_producer_sees_applied_unlocked_world() {
     struct Counter(i32);
     struct Seen(i32);
 
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
 
     let bump = |_w: &World, c: &mut Counter| {
@@ -180,7 +186,7 @@ fn parallel_matches_serial_for_counts_and_metrics() {
     struct Live(usize);
 
     let run = |parallel: bool| -> StepReport {
-        let mut world = World::new();
+        let mut world = world();
         let ids: Vec<EntityId> = (0..4)
             .map(|_| world.spawn(ComponentBundle::new().with(Tag)))
             .collect();
@@ -224,7 +230,7 @@ fn parallel_matches_serial_for_counts_and_metrics() {
 // phase does not time itself).
 #[test]
 fn direct_phase_step_reports_counts_with_zero_elapsed() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new().with(Tag));
 
     let set = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);

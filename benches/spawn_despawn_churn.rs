@@ -26,7 +26,17 @@ struct C8;
 struct C9;
 
 fn build_world(n_entities: usize, n_tracked: usize) -> (World, Vec<EntityId>) {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<C0>()
+        .with_component::<C1>()
+        .with_component::<C2>()
+        .with_component::<C3>()
+        .with_component::<C4>()
+        .with_component::<C5>()
+        .with_component::<C6>()
+        .with_component::<C7>()
+        .with_component::<C8>()
+        .with_component::<C9>();
     if n_tracked >= 1 {
         world.track::<C0>();
     }

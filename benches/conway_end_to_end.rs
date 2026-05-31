@@ -67,7 +67,9 @@ fn get_entities_by_position(world: &World) -> HashMap<(i32, i32), EntityId> {
 }
 
 fn build_world(side: i32) -> World {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<Position>()
+        .with_component::<Alive>();
     world.insert_resource(GridBounds2D { size: (side, side) });
     for y in 0..side {
         for x in 0..side {

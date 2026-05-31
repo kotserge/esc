@@ -1,5 +1,9 @@
 use esc::prelude::*;
 
+fn world() -> World {
+    World::default().with_component::<Position>()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Position {
     x: i32,
@@ -49,7 +53,7 @@ fn position_reducer(current: Option<&Position>, changes: Changes<Position>) -> O
 
 #[test]
 fn three_systems_accumulate_position_deltas() {
-    let mut world = World::new();
+    let mut world = world();
     let id = world.spawn(ComponentBundle::new().with(Position::default()));
 
     let schedule = Schedule::new().with_phase(

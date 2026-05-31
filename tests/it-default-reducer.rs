@@ -1,5 +1,11 @@
 use esc::prelude::*;
 
+fn world() -> World {
+    World::default()
+        .with_component::<Health>()
+        .with_component::<Score>()
+}
+
 struct Health(i32);
 
 #[derive(Debug, PartialEq)]
@@ -37,7 +43,7 @@ fn sum_score_changes(current: Option<&Score>, changes: Changes<Score>) -> Option
 
 #[test]
 fn default_strategy_resolves_proposals_with_no_per_type_reducer() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let schedule = Schedule::new().with_phase(
@@ -53,7 +59,7 @@ fn default_strategy_resolves_proposals_with_no_per_type_reducer() {
 
 #[test]
 fn per_type_reducer_takes_precedence_over_default_strategy() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new().with(Score(0)));
 
     let schedule = Schedule::new().with_phase(

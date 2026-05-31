@@ -36,7 +36,23 @@ components!(
 /// Builds `n` entities each carrying the first `m` component types (m ∈ {1,4,16}),
 /// every field seeded with the entity's index so reads do real work.
 fn populate(n: usize, m: usize) -> World {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<C0>()
+        .with_component::<C1>()
+        .with_component::<C2>()
+        .with_component::<C3>()
+        .with_component::<C4>()
+        .with_component::<C5>()
+        .with_component::<C6>()
+        .with_component::<C7>()
+        .with_component::<C8>()
+        .with_component::<C9>()
+        .with_component::<C10>()
+        .with_component::<C11>()
+        .with_component::<C12>()
+        .with_component::<C13>()
+        .with_component::<C14>()
+        .with_component::<C15>();
     for i in 0..n {
         let v = i as i64;
         let bundle = match m {

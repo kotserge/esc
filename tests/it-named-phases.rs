@@ -1,4 +1,10 @@
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default()
+        .with_component::<Marker>()
+        .with_component::<Value>()
+}
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq)]
@@ -8,7 +14,7 @@ struct Marker;
 
 #[test]
 fn within_phase_systems_run_in_registration_order() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let set_to_one = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(1))]);
@@ -28,7 +34,7 @@ fn within_phase_systems_run_in_registration_order() {
 
 #[test]
 fn phase_b_sees_phase_a_writes() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let write_in_a = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(10))]);
@@ -55,7 +61,7 @@ fn phase_b_sees_phase_a_writes() {
 
 #[test]
 fn phase_b_sees_phase_a_spawn() {
-    let mut world = World::new();
+    let mut world = world();
     let observed = Arc::new(Mutex::new(usize::MAX));
 
     let spawn_in_a =
@@ -78,7 +84,7 @@ fn phase_b_sees_phase_a_spawn() {
 
 #[test]
 fn phase_b_sees_phase_a_despawn() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new().with(Marker));
     let observed = Arc::new(Mutex::new(usize::MAX));
 
@@ -112,7 +118,7 @@ fn sum_sets(current: Option<&Value>, changes: Changes<Value>) -> Option<Value> {
 
 #[test]
 fn per_phase_reducers_are_independent() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let set_in_a = move |_w: &World| {
@@ -149,7 +155,7 @@ fn per_phase_reducers_are_independent() {
 #[test]
 #[should_panic(expected = "phase 'a'")]
 fn missing_reducer_on_phase_a_panics_even_if_phase_b_has_one() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let set_in_a = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(1))]);
@@ -162,7 +168,7 @@ fn missing_reducer_on_phase_a_panics_even_if_phase_b_has_one() {
 
 #[test]
 fn empty_phase_is_a_noop() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let write_in_a = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(7))]);
@@ -190,7 +196,7 @@ fn empty_phase_is_a_noop() {
 
 #[test]
 fn cloned_phase_executes_each_registration() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new().with(Value(0)));
 
     let increment = move |w: &World| {
@@ -212,7 +218,7 @@ fn cloned_phase_executes_each_registration() {
 
 #[test]
 fn phase_step_can_be_called_without_a_schedule() {
-    let mut world = World::new();
+    let mut world = world();
     let entity = world.spawn(ComponentBundle::new());
 
     let write = move |_w: &World| Proposals::from_iter([Proposal::set(entity, Value(42))]);

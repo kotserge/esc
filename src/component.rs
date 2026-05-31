@@ -10,6 +10,13 @@ use std::any::{Any, TypeId};
 pub trait Component: Any + Send + Sync {}
 impl<T: Any + Send + Sync> Component for T {}
 
+/// A dense, per-[`World`](crate::World) identifier for a registered component type,
+/// assigned sequentially by [`World::register`](crate::World::register). Used as the
+/// array index into the world's columns / signatures / change-log — the type-axis
+/// analog of [`EntityId`](crate::EntityId)'s entity-axis index (feature 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ComponentId(pub(crate) u16);
+
 /// A set of components gathered for one entity.
 ///
 /// Built fluently with [`with`](ComponentBundle::with) and consumed by

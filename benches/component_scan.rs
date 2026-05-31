@@ -40,7 +40,9 @@ const SIZES: [usize; 3] = [1_000, 10_000, 100_000];
 fn single_component_scan(c: &mut Criterion) {
     let mut group = c.benchmark_group("component_scan/single");
     for &n in &SIZES {
-        let mut world = World::new();
+        let mut world = World::new()
+            .with_component::<Position>()
+            .with_component::<Velocity>();
         for i in 0..n {
             world.spawn(ComponentBundle::new().with(Position {
                 x: i as i64,
@@ -64,7 +66,9 @@ fn single_component_scan(c: &mut Criterion) {
 fn two_component_scan(c: &mut Criterion) {
     let mut group = c.benchmark_group("component_scan/two");
     for &n in &SIZES {
-        let mut world = World::new();
+        let mut world = World::new()
+            .with_component::<Position>()
+            .with_component::<Velocity>();
         for i in 0..n {
             world.spawn(
                 ComponentBundle::new()

@@ -1,4 +1,11 @@
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default()
+        .with_component::<Position>()
+        .with_component::<Velocity>()
+        .with_component::<Untracked>()
+}
 use std::collections::HashSet;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -36,7 +43,7 @@ fn lww_velocity(_current: Option<&Velocity>, changes: Changes<Velocity>) -> Opti
 
 #[test]
 fn changed_contains_some_to_some_transitions() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e = world.spawn(ComponentBundle::new().with(Position(0, 0)));
 
     let set_to_one = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
@@ -67,7 +74,7 @@ fn changed_contains_some_to_some_transitions() {
 
 #[test]
 fn added_first_time_only_and_disjoint_from_changed() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e = world.spawn(ComponentBundle::new());
 
     let set_pos = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
@@ -125,7 +132,7 @@ fn added_first_time_only_and_disjoint_from_changed() {
 fn removed_covers_remove_proposal_and_despawn() {
     // Sub-case 1: explicit Proposal::remove
     {
-        let mut world = World::new().with_tracked::<Position>();
+        let mut world = world().with_tracked::<Position>();
         let e = world.spawn(ComponentBundle::new().with(Position(0, 0)));
 
         let remove = move |_w: &World| Proposals::from_iter([Proposal::remove::<Position>(e)]);
@@ -144,7 +151,7 @@ fn removed_covers_remove_proposal_and_despawn() {
 
     // Sub-case 2: Proposal::despawn of an entity that had C
     {
-        let mut world = World::new().with_tracked::<Position>();
+        let mut world = world().with_tracked::<Position>();
         let e = world.spawn(ComponentBundle::new().with(Position(0, 0)));
 
         let despawn = move |_w: &World| Proposals::from_iter([Proposal::despawn(e)]);
@@ -168,7 +175,7 @@ fn removed_covers_remove_proposal_and_despawn() {
 
 #[test]
 fn despawned_only_via_proposal() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new());
 
     let despawn = move |_w: &World| Proposals::from_iter([Proposal::despawn(e)]);
@@ -191,7 +198,7 @@ fn despawned_only_via_proposal() {
 
 #[test]
 fn direct_world_mutations_are_silent() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
 
     // Direct mutations between flush boundaries.
     let e1 = world.spawn(ComponentBundle::new().with(Position(0, 0)));
@@ -215,7 +222,7 @@ fn direct_world_mutations_are_silent() {
 
 #[test]
 fn spawned_emits_entity_and_per_component_added() {
-    let mut world = World::new()
+    let mut world = world()
         .with_tracked::<Position>()
         .with_tracked::<Velocity>();
 
@@ -262,7 +269,7 @@ fn spawned_emits_entity_and_per_component_added() {
 
 #[test]
 fn same_tick_consistent_snapshot_across_phases() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e = world.spawn(ComponentBundle::new().with(Position(0, 0)));
 
     let write_pos = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
@@ -317,7 +324,7 @@ fn same_tick_consistent_snapshot_across_phases() {
 
 #[test]
 fn visibility_cleared_on_next_schedule_step() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e1 = world.spawn(ComponentBundle::new().with(Position(0, 0)));
     let e2 = world.spawn(ComponentBundle::new().with(Position(0, 0)));
 
@@ -377,7 +384,7 @@ fn visibility_cleared_on_next_schedule_step() {
 
 #[test]
 fn flush_events_is_explicit_boundary() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
 
     let spawn_pos = |_w: &World| {
         Proposals::from_iter([Proposal::spawn(ComponentBundle::new().with(Position(0, 0)))])
@@ -412,14 +419,14 @@ fn flush_events_is_explicit_boundary() {
 #[test]
 #[should_panic(expected = "World::track")]
 fn untracked_query_changed_panics() {
-    let world = World::new();
+    let world = world();
     let _ = world.query().changed::<Untracked>();
 }
 
 #[test]
 #[should_panic(expected = "World::track")]
 fn untracked_query_added_panics() {
-    let world = World::new();
+    let world = world();
     let _ = world.query().added::<Untracked>();
 }
 
@@ -430,7 +437,7 @@ fn untracked_query_added_panics() {
 #[test]
 #[should_panic(expected = "World::track")]
 fn untracked_world_removed_panics() {
-    let world = World::new();
+    let world = world();
     let _ = world.removed::<Untracked>();
 }
 
@@ -440,7 +447,7 @@ fn untracked_world_removed_panics() {
 
 #[test]
 fn some_to_some_no_op_fires_changed_only() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e = world.spawn(ComponentBundle::new().with(Position(7, 7)));
 
     // Reducer that always returns the same value the world has.
@@ -475,7 +482,7 @@ fn some_to_some_no_op_fires_changed_only() {
 
 #[test]
 fn cost_proportional_to_change() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let mut ids: Vec<EntityId> = Vec::with_capacity(1000);
     for _ in 0..1000 {
         ids.push(world.spawn(ComponentBundle::new().with(Position(0, 0))));
@@ -502,7 +509,7 @@ fn cost_proportional_to_change() {
 #[test]
 fn composes_with_parallel() {
     fn run(parallel: bool) -> HashSet<EntityId> {
-        let mut world = World::new().with_tracked::<Position>();
+        let mut world = world().with_tracked::<Position>();
         let e = world.spawn(ComponentBundle::new());
         let set_e = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
 
@@ -539,7 +546,7 @@ fn composes_with_parallel() {
 #[test]
 fn composes_with_parallel_reduce() {
     fn run(parallel_reduce: bool) -> HashSet<EntityId> {
-        let mut world = World::new().with_tracked::<Position>();
+        let mut world = world().with_tracked::<Position>();
         let e = world.spawn(ComponentBundle::new());
         let set_e = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
 
@@ -575,7 +582,7 @@ fn composes_with_parallel_reduce() {
 
 #[test]
 fn pending_reads_see_this_tick_writes() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e = world.spawn(ComponentBundle::new());
 
     let write_pos = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
@@ -609,7 +616,7 @@ fn pending_reads_see_this_tick_writes() {
 
 #[test]
 fn bare_and_pending_reads_are_disjoint() {
-    let mut world = World::new().with_tracked::<Position>();
+    let mut world = world().with_tracked::<Position>();
     let e = world.spawn(ComponentBundle::new());
 
     let write_pos = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
@@ -654,14 +661,14 @@ fn bare_and_pending_reads_are_disjoint() {
 #[test]
 #[should_panic(expected = "World::track")]
 fn pending_untracked_world_removed_panics() {
-    let world = World::new();
+    let world = world();
     let _ = world.pending().removed::<Untracked>();
 }
 
 #[test]
 #[should_panic(expected = "World::track")]
 fn pending_untracked_query_changed_panics() {
-    let world = World::new();
+    let world = world();
     let _ = world.query().pending().changed::<Untracked>();
 }
 
@@ -672,7 +679,7 @@ fn pending_untracked_query_changed_panics() {
 #[test]
 fn pending_reads_compose_with_parallel() {
     fn run(parallel: bool) -> HashSet<EntityId> {
-        let mut world = World::new().with_tracked::<Position>();
+        let mut world = world().with_tracked::<Position>();
         let e = world.spawn(ComponentBundle::new());
         let captured: std::sync::Arc<std::sync::Mutex<HashSet<EntityId>>> =
             std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
@@ -720,7 +727,7 @@ fn pending_reads_compose_with_parallel() {
 
 #[test]
 fn track_after_spawn_emits_removed_event_for_existing_entity() {
-    let mut world = World::new();
+    let mut world = world();
     let e = world.spawn(ComponentBundle::new().with(Position(1, 1)));
 
     // Enable tracking AFTER the entity exists with Position.

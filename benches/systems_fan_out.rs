@@ -15,7 +15,7 @@ fn lww(_current: Option<&Marker>, changes: Changes<Marker>) -> Option<Marker> {
 }
 
 fn build_world(n: usize) -> (World, Vec<EntityId>) {
-    let mut world = World::new();
+    let mut world = World::new().with_component::<Marker>();
     let ids: Vec<EntityId> = (0..n)
         .map(|_| world.spawn(ComponentBundle::new().with(Marker)))
         .collect();

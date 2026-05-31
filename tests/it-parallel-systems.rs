@@ -1,4 +1,15 @@
 use esc::prelude::*;
+
+fn world() -> World {
+    World::default()
+        .with_component::<A>()
+        .with_component::<B>()
+        .with_component::<C>()
+        .with_component::<D>()
+        .with_component::<Sum>()
+        .with_component::<Counter>()
+        .with_component::<Other>()
+}
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -32,7 +43,7 @@ fn sum_reducer(current: Option<&Sum>, changes: Changes<Sum>) -> Option<Sum> {
 #[test]
 fn parallel_systems_match_serial_end_state() {
     fn build_world() -> (World, [EntityId; 4]) {
-        let mut world = World::new();
+        let mut world = world();
         let e0 = world.spawn(ComponentBundle::new());
         let e1 = world.spawn(ComponentBundle::new());
         let e2 = world.spawn(ComponentBundle::new());
@@ -76,7 +87,7 @@ fn parallel_systems_match_serial_end_state() {
 
 #[test]
 fn parallel_mut_and_reads_both_apply() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
     let e = world.spawn(ComponentBundle::new());
 
@@ -105,7 +116,7 @@ fn parallel_mut_and_reads_both_apply() {
 #[test]
 #[should_panic(expected = "mutably borrowed by phase 'tick'")]
 fn parallel_mode_lock_still_panics_on_locked_resource_read() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
 
     let bump = |_w: &World, c: &mut Counter| {
@@ -130,7 +141,7 @@ fn parallel_mode_lock_still_panics_on_locked_resource_read() {
 #[test]
 fn order_independent_reducer_equivalence() {
     fn build_world() -> (World, EntityId) {
-        let mut world = World::new();
+        let mut world = world();
         let e = world.spawn(ComponentBundle::new().with(Sum(0)));
         (world, e)
     }
@@ -187,7 +198,7 @@ fn order_independent_reducer_equivalence() {
 
 #[test]
 fn parallel_mut_panic_restores_all_resources_and_releases_lock() {
-    let mut world = World::new();
+    let mut world = world();
     world.insert_resource(Counter(0));
     world.insert_resource(Other(0));
 
@@ -225,8 +236,8 @@ fn parallel_mut_panic_restores_all_resources_and_releases_lock() {
 
 #[test]
 fn parallel_is_idempotent() {
-    let mut world_a = World::new();
-    let mut world_b = World::new();
+    let mut world_a = world();
+    let mut world_b = world();
     let ea = world_a.spawn(ComponentBundle::new());
     let eb = world_b.spawn(ComponentBundle::new());
 
@@ -255,7 +266,7 @@ fn parallel_is_idempotent() {
 #[test]
 fn parallel_reduce_combinations_equivalence() {
     fn run(parallel: bool, parallel_reduce: bool) -> Option<Sum> {
-        let mut world = World::new();
+        let mut world = world();
         let e = world.spawn(ComponentBundle::new().with(Sum(0)));
 
         let s1 = move |_w: &World| Proposals::from_iter([Proposal::set(e, Sum(1))]);
@@ -289,7 +300,7 @@ fn parallel_reduce_combinations_equivalence() {
 #[test]
 fn parallel_reduce_is_idempotent() {
     fn end_state(extra: bool) -> Option<Sum> {
-        let mut world = World::new();
+        let mut world = world();
         let e = world.spawn(ComponentBundle::new().with(Sum(0)));
         let add = move |_w: &World| Proposals::from_iter([Proposal::set(e, Sum(3))]);
         let mut phase = Phase::new("p")
