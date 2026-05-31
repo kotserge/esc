@@ -87,9 +87,28 @@ the per-set registry lookups and the global-map hashing this migration removed.
 | Read-heavy, spawn/despawn churn | neutral-to-better |
 
 The consumer that motivated this — `evolution-simulation`'s `act` phase (~2 `Set`s/microbe
-over the population) — maps to `composition_step/full` at low `M`, which shows −44 % to
-−61 %; its write-bound `act` phase should roughly halve at scale. (A direct consumer
-re-measure against this branch is the obvious confirmation, not run here.)
+over the population) — maps to `composition_step/full` at low `M` (−44 % to −61 %).
+
+### Consumer confirmation (`evolution-simulation`, act phase)
+
+Re-measured after the merge. The before/after runs have different food/grid configs and a
+stochastic population, so step-by-step isn't comparable; compared at **matched microbe
+counts** (a per-entity cost, independent of why the population grew):
+
+| microbes | act before | act after | Δ |
+|---|---|---|---|
+| ~2 500 | 1.33 ms | 0.70 ms | −47 % |
+| ~3 350 | 1.75 ms | 0.97 ms | −45 % |
+| ~4 300 | 2.21 ms | 1.30 ms | −41 % |
+| ~5 300 | 2.67 ms | 1.45 ms | −46 % |
+| ~6 800 | 3.73 ms | 1.85 ms | −50 % |
+| ~7 800 | 4.10 ms | 2.12 ms | −48 % |
+
+The `act` phase **roughly halved** (−41 % to −50 %), in the `composition_step/full` low-M
+band. The after-run reached ~14.5k microbes (≈2× the population) at ~4 ms act — *below*
+what 8.5k microbes cost before. `act` is `.parallel()` (4 read systems) feeding the serial
+collect→reduce→apply pipeline; only the serial pipeline changed, so a ~half cut in total
+`act` confirms the write pipeline was its dominant cost at scale.
 
 ## Step 4 decision: not needed
 
