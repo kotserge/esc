@@ -422,14 +422,19 @@ impl World {
         PendingEvents::new(self)
     }
 
-    /// Inserts `component` on `entity`, returning the previous value if one was present.
-    pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
-        let id = self.require_component_id::<C>();
-        let previous = self.columns[id.index()]
+    /// The concrete `TypedColumn<C>` for `id`, recovered from the type-erased column slot.
+    /// Both typed write paths (`insert` / `remove`) downcast through here.
+    fn typed_column_mut<C: Component>(&mut self, id: ComponentId) -> &mut TypedColumn<C> {
+        self.columns[id.index()]
             .as_any_mut()
             .downcast_mut::<TypedColumn<C>>()
             .expect("BUG: column type mismatch")
-            .insert(entity, component);
+    }
+
+    /// Inserts `component` on `entity`, returning the previous value if one was present.
+    pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
+        let id = self.require_component_id::<C>();
+        let previous = self.typed_column_mut::<C>(id).insert(entity, component);
         self.set_signature_bit(entity, id);
         previous
     }
@@ -441,11 +446,7 @@ impl World {
     /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn remove<C: Component>(&mut self, entity: EntityId) -> Option<C> {
         let id = self.require_component_id::<C>();
-        let removed = self.columns[id.index()]
-            .as_any_mut()
-            .downcast_mut::<TypedColumn<C>>()
-            .expect("BUG: column type mismatch")
-            .remove_typed(entity);
+        let removed = self.typed_column_mut::<C>(id).remove_typed(entity);
         if removed.is_some() {
             self.clear_signature_bit(entity, id);
         }
