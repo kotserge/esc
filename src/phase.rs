@@ -537,6 +537,25 @@ fn dispatch_reducer(
     }
 }
 
+/// Drains a parallel join's results: collects every `Ok` in order, keeps the first `Err`, and
+/// re-raises it once all results are drained (subsequent panics are dropped — first one wins).
+/// Shared by the system and reduce fan-out paths.
+fn collect_or_resume_first_panic<T>(results: Vec<Result<T, Box<dyn Any + Send>>>) -> Vec<T> {
+    let mut out = Vec::with_capacity(results.len());
+    let mut first_err: Option<Box<dyn Any + Send>> = None;
+    for r in results {
+        match r {
+            Ok(value) => out.push(value),
+            Err(e) if first_err.is_none() => first_err = Some(e),
+            Err(_) => {} // subsequent panics dropped; first one wins
+        }
+    }
+    if let Some(err) = first_err {
+        resume_unwind(err);
+    }
+    out
+}
+
 /// Runs `entries` concurrently via rayon's work-stealing pool. Mut entries' resources are
 /// taken before fan-out and put back after join — including on panic — so the consistency
 /// invariant from feature 4 D16 carries through to parallel mode. Returns per-entry
@@ -579,19 +598,7 @@ fn run_systems_parallel(
         }
     }
 
-    let mut out = Vec::with_capacity(results.len());
-    let mut first_err: Option<Box<dyn Any + Send>> = None;
-    for r in results {
-        match r {
-            Ok(p) => out.push(p),
-            Err(e) if first_err.is_none() => first_err = Some(e),
-            Err(_) => {} // subsequent panics dropped; first one wins
-        }
-    }
-    if let Some(err) = first_err {
-        resume_unwind(err);
-    }
-    out
+    collect_or_resume_first_panic(results)
 }
 
 /// Reduces `grouped` concurrently via rayon's work-stealing pool. One task per group;
@@ -627,19 +634,7 @@ fn run_reduce_parallel(
         })
         .collect();
 
-    let mut out = Vec::with_capacity(results.len());
-    let mut first_err: Option<Box<dyn Any + Send>> = None;
-    for r in results {
-        match r {
-            Ok(v) => out.push(v),
-            Err(e) if first_err.is_none() => first_err = Some(e),
-            Err(_) => {}
-        }
-    }
-    if let Some(err) = first_err {
-        resume_unwind(err);
-    }
-    out
+    collect_or_resume_first_panic(results)
 }
 
 impl fmt::Debug for Phase {
