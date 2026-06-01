@@ -244,9 +244,9 @@ impl Phase {
     /// # Consistency
     /// After return *or* panic during system execution, every resource on the
     /// world at entry is on the world at exit, and the phase-scope resource
-    /// lock is released. (The pre-existing missing-reducer panic during the
-    /// reduce/apply pass may still leave component state half-applied; see
-    /// `docs/feature/4-mutable-resources/research.md` D16.)
+    /// lock is released. (The missing-reducer panic during the reduce/apply pass
+    /// may still leave component state half-applied — a known limitation of the
+    /// current reduce-before-apply ordering.)
     ///
     /// Under [`parallel`](Self::parallel), per-system mut resources are taken out of
     /// the world before the fan-out and put back after join — including on panic. If
