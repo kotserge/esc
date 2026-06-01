@@ -192,230 +192,80 @@ fn take_or_panic<R: Resource>(world: &mut World, phase_name: &str) -> R {
     })
 }
 
-pub(crate) struct ErasedMut1<R1, F> {
-    system: F,
-    _markers: PhantomData<fn() -> R1>,
-}
-
-impl<R1, F> ErasedMut1<R1, F> {
-    pub(crate) fn new(system: F) -> Self {
-        Self {
-            system,
-            _markers: PhantomData,
+/// Generates an `ErasedMut`*N* wrapper plus its `ErasedMutSystem` and `IntoErasedMutSystem`
+/// impls for an arity of 1–4 declared `&mut R` resources. Each invocation lists the resource
+/// type parameters paired with the binding used for the taken value, e.g.
+/// `impl_erased_mut!(ErasedMut2, R1 r1, R2 r2)`. The arities differ only in that list, so the
+/// take → run → put-back cycle, the `TYPE_IDS` table, and the blanket `into_erased` are
+/// written once here.
+macro_rules! impl_erased_mut {
+    ($name:ident, $($R:ident $r:ident),+) => {
+        pub(crate) struct $name<$($R,)+ F> {
+            system: F,
+            #[allow(clippy::type_complexity)]
+            _markers: PhantomData<fn() -> ($($R,)+)>,
         }
-    }
-}
 
-impl<R1, F> sealed::Sealed for ErasedMut1<R1, F> {}
-
-impl<R1: Resource, F> ErasedMut1<R1, F> {
-    const TYPE_IDS: &'static [TypeId] = &[TypeId::of::<R1>()];
-}
-
-impl<R1, F> ErasedMutSystem for ErasedMut1<R1, F>
-where
-    R1: Resource,
-    F: Fn(&World, &mut R1) -> Proposals + Send + Sync + 'static,
-{
-    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
-        let r1 = take_or_panic::<R1>(world, phase_name);
-        Box::new((r1,))
-    }
-
-    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
-        let slot = taken
-            .downcast_mut::<(R1,)>()
-            .expect("BUG: Path-X slot type mismatch");
-        (self.system)(world, &mut slot.0)
-    }
-
-    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
-        let (r1,) = *taken
-            .downcast::<(R1,)>()
-            .expect("BUG: Path-X slot type mismatch");
-        world.insert_resource(r1);
-    }
-
-    fn resource_type_ids(&self) -> &'static [TypeId] {
-        Self::TYPE_IDS
-    }
-}
-
-pub(crate) struct ErasedMut2<R1, R2, F> {
-    system: F,
-    _markers: PhantomData<fn() -> (R1, R2)>,
-}
-
-impl<R1, R2, F> ErasedMut2<R1, R2, F> {
-    pub(crate) fn new(system: F) -> Self {
-        Self {
-            system,
-            _markers: PhantomData,
+        impl<$($R,)+ F> $name<$($R,)+ F> {
+            pub(crate) fn new(system: F) -> Self {
+                Self {
+                    system,
+                    _markers: PhantomData,
+                }
+            }
         }
-    }
-}
 
-impl<R1, R2, F> sealed::Sealed for ErasedMut2<R1, R2, F> {}
+        impl<$($R,)+ F> sealed::Sealed for $name<$($R,)+ F> {}
 
-impl<R1: Resource, R2: Resource, F> ErasedMut2<R1, R2, F> {
-    const TYPE_IDS: &'static [TypeId] = &[TypeId::of::<R1>(), TypeId::of::<R2>()];
-}
-
-impl<R1, R2, F> ErasedMutSystem for ErasedMut2<R1, R2, F>
-where
-    R1: Resource,
-    R2: Resource,
-    F: Fn(&World, &mut R1, &mut R2) -> Proposals + Send + Sync + 'static,
-{
-    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
-        let r1 = take_or_panic::<R1>(world, phase_name);
-        let r2 = take_or_panic::<R2>(world, phase_name);
-        Box::new((r1, r2))
-    }
-
-    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
-        let slot = taken
-            .downcast_mut::<(R1, R2)>()
-            .expect("BUG: Path-X slot type mismatch");
-        let (r1, r2) = slot;
-        (self.system)(world, r1, r2)
-    }
-
-    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
-        let (r1, r2) = *taken
-            .downcast::<(R1, R2)>()
-            .expect("BUG: Path-X slot type mismatch");
-        world.insert_resource(r1);
-        world.insert_resource(r2);
-    }
-
-    fn resource_type_ids(&self) -> &'static [TypeId] {
-        Self::TYPE_IDS
-    }
-}
-
-pub(crate) struct ErasedMut3<R1, R2, R3, F> {
-    system: F,
-    #[allow(clippy::type_complexity)]
-    _markers: PhantomData<fn() -> (R1, R2, R3)>,
-}
-
-impl<R1, R2, R3, F> ErasedMut3<R1, R2, R3, F> {
-    pub(crate) fn new(system: F) -> Self {
-        Self {
-            system,
-            _markers: PhantomData,
+        impl<$($R: Resource,)+ F> $name<$($R,)+ F> {
+            const TYPE_IDS: &'static [TypeId] = &[$(TypeId::of::<$R>()),+];
         }
-    }
-}
 
-impl<R1, R2, R3, F> sealed::Sealed for ErasedMut3<R1, R2, R3, F> {}
+        impl<$($R,)+ F> ErasedMutSystem for $name<$($R,)+ F>
+        where
+            $($R: Resource,)+
+            F: Fn(&World, $(&mut $R),+) -> Proposals + Send + Sync + 'static,
+        {
+            fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
+                $(let $r = take_or_panic::<$R>(world, phase_name);)+
+                Box::new(($($r,)+))
+            }
 
-impl<R1: Resource, R2: Resource, R3: Resource, F> ErasedMut3<R1, R2, R3, F> {
-    const TYPE_IDS: &'static [TypeId] =
-        &[TypeId::of::<R1>(), TypeId::of::<R2>(), TypeId::of::<R3>()];
-}
+            fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
+                let ($($r,)+) = taken
+                    .downcast_mut::<($($R,)+)>()
+                    .expect("BUG: Path-X slot type mismatch");
+                (self.system)(world, $($r),+)
+            }
 
-impl<R1, R2, R3, F> ErasedMutSystem for ErasedMut3<R1, R2, R3, F>
-where
-    R1: Resource,
-    R2: Resource,
-    R3: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals + Send + Sync + 'static,
-{
-    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
-        let r1 = take_or_panic::<R1>(world, phase_name);
-        let r2 = take_or_panic::<R2>(world, phase_name);
-        let r3 = take_or_panic::<R3>(world, phase_name);
-        Box::new((r1, r2, r3))
-    }
+            fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
+                let ($($r,)+) = *taken
+                    .downcast::<($($R,)+)>()
+                    .expect("BUG: Path-X slot type mismatch");
+                $(world.insert_resource($r);)+
+            }
 
-    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
-        let slot = taken
-            .downcast_mut::<(R1, R2, R3)>()
-            .expect("BUG: Path-X slot type mismatch");
-        let (r1, r2, r3) = slot;
-        (self.system)(world, r1, r2, r3)
-    }
-
-    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
-        let (r1, r2, r3) = *taken
-            .downcast::<(R1, R2, R3)>()
-            .expect("BUG: Path-X slot type mismatch");
-        world.insert_resource(r1);
-        world.insert_resource(r2);
-        world.insert_resource(r3);
-    }
-
-    fn resource_type_ids(&self) -> &'static [TypeId] {
-        Self::TYPE_IDS
-    }
-}
-
-pub(crate) struct ErasedMut4<R1, R2, R3, R4, F> {
-    system: F,
-    #[allow(clippy::type_complexity)]
-    _markers: PhantomData<fn() -> (R1, R2, R3, R4)>,
-}
-
-impl<R1, R2, R3, R4, F> ErasedMut4<R1, R2, R3, R4, F> {
-    pub(crate) fn new(system: F) -> Self {
-        Self {
-            system,
-            _markers: PhantomData,
+            fn resource_type_ids(&self) -> &'static [TypeId] {
+                Self::TYPE_IDS
+            }
         }
-    }
+
+        impl<$($R,)+ F> IntoErasedMutSystem<($($R,)+)> for F
+        where
+            $($R: Resource,)+
+            F: Fn(&World, $(&mut $R),+) -> Proposals + Send + Sync + 'static,
+        {
+            fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
+                Arc::new($name::<$($R,)+ F>::new(self))
+            }
+        }
+    };
 }
 
-impl<R1, R2, R3, R4, F> sealed::Sealed for ErasedMut4<R1, R2, R3, R4, F> {}
-
-impl<R1: Resource, R2: Resource, R3: Resource, R4: Resource, F> ErasedMut4<R1, R2, R3, R4, F> {
-    const TYPE_IDS: &'static [TypeId] = &[
-        TypeId::of::<R1>(),
-        TypeId::of::<R2>(),
-        TypeId::of::<R3>(),
-        TypeId::of::<R4>(),
-    ];
-}
-
-impl<R1, R2, R3, R4, F> ErasedMutSystem for ErasedMut4<R1, R2, R3, R4, F>
-where
-    R1: Resource,
-    R2: Resource,
-    R3: Resource,
-    R4: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Proposals + Send + Sync + 'static,
-{
-    fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
-        let r1 = take_or_panic::<R1>(world, phase_name);
-        let r2 = take_or_panic::<R2>(world, phase_name);
-        let r3 = take_or_panic::<R3>(world, phase_name);
-        let r4 = take_or_panic::<R4>(world, phase_name);
-        Box::new((r1, r2, r3, r4))
-    }
-
-    fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
-        let slot = taken
-            .downcast_mut::<(R1, R2, R3, R4)>()
-            .expect("BUG: Path-X slot type mismatch");
-        let (r1, r2, r3, r4) = slot;
-        (self.system)(world, r1, r2, r3, r4)
-    }
-
-    fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
-        let (r1, r2, r3, r4) = *taken
-            .downcast::<(R1, R2, R3, R4)>()
-            .expect("BUG: Path-X slot type mismatch");
-        world.insert_resource(r1);
-        world.insert_resource(r2);
-        world.insert_resource(r3);
-        world.insert_resource(r4);
-    }
-
-    fn resource_type_ids(&self) -> &'static [TypeId] {
-        Self::TYPE_IDS
-    }
-}
+impl_erased_mut!(ErasedMut1, R1 r1);
+impl_erased_mut!(ErasedMut2, R1 r1, R2 r2);
+impl_erased_mut!(ErasedMut3, R1 r1, R2 r2, R3 r3);
+impl_erased_mut!(ErasedMut4, R1 r1, R2 r2, R3 r3, R4 r4);
 
 /// Converts a user mutable-system function into the type-erased form a [`Phase`](crate::Phase)
 /// stores.
@@ -457,52 +307,6 @@ where
 pub trait IntoErasedMutSystem<Marker> {
     /// Erases the system into the trait-object form the phase stores.
     fn into_erased(self) -> Arc<dyn ErasedMutSystem>;
-}
-
-impl<R1, F> IntoErasedMutSystem<(R1,)> for F
-where
-    R1: Resource,
-    F: Fn(&World, &mut R1) -> Proposals + Send + Sync + 'static,
-{
-    fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
-        Arc::new(ErasedMut1::<R1, F>::new(self))
-    }
-}
-
-impl<R1, R2, F> IntoErasedMutSystem<(R1, R2)> for F
-where
-    R1: Resource,
-    R2: Resource,
-    F: Fn(&World, &mut R1, &mut R2) -> Proposals + Send + Sync + 'static,
-{
-    fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
-        Arc::new(ErasedMut2::<R1, R2, F>::new(self))
-    }
-}
-
-impl<R1, R2, R3, F> IntoErasedMutSystem<(R1, R2, R3)> for F
-where
-    R1: Resource,
-    R2: Resource,
-    R3: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals + Send + Sync + 'static,
-{
-    fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
-        Arc::new(ErasedMut3::<R1, R2, R3, F>::new(self))
-    }
-}
-
-impl<R1, R2, R3, R4, F> IntoErasedMutSystem<(R1, R2, R3, R4)> for F
-where
-    R1: Resource,
-    R2: Resource,
-    R3: Resource,
-    R4: Resource,
-    F: Fn(&World, &mut R1, &mut R2, &mut R3, &mut R4) -> Proposals + Send + Sync + 'static,
-{
-    fn into_erased(self) -> Arc<dyn ErasedMutSystem> {
-        Arc::new(ErasedMut4::<R1, R2, R3, R4, F>::new(self))
-    }
 }
 
 #[cfg(test)]
