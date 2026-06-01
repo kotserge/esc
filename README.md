@@ -25,7 +25,7 @@ The consequence: two systems both proposing a change to the same component on th
 
 ### Components
 
-Components are plain Rust types. Any `Send + Sync + 'static` type is a component via a blanket impl — there is no derive macro and no trait to implement.
+Components are plain Rust types. Any `Send + Sync + 'static` type is a component via a blanket impl — there is no derive macro and no trait to implement. Component types must, however, be [registered](#registration) on the world before they are used.
 
 ```rust
 use esc::prelude::*;
@@ -44,9 +44,9 @@ use esc::prelude::*;
 let mut world = World::new();
 ```
 
-### Entities
+### Registration
 
-Entities are opaque ids returned by [`World::spawn`]. Components are attached at spawn time via a [`ComponentBundle`].
+Component types must be **registered** on a world before they are used. Registration assigns each type a dense id and creates its storage column; it is done up front, and the set of component types is fixed for the world's life.
 
 ```rust
 use esc::prelude::*;
@@ -54,7 +54,32 @@ use esc::prelude::*;
 struct Position { x: i32, y: i32 }
 struct Velocity { x: i32, y: i32 }
 
+// Register directly…
 let mut world = World::new();
+world.register::<Position>();
+world.register::<Velocity>();
+
+// …or with the builder form:
+let world = World::new()
+    .with_component::<Position>()
+    .with_component::<Velocity>();
+```
+
+Reading, writing, querying, or tracking a type that was never registered **panics** — an unregistered type is assumed not to exist in the simulation, so touching it is a programming error, not a silent "absent". A world holds at most 64 component types.
+
+### Entities
+
+Entities are opaque ids returned by [`World::spawn`]. Components are attached at spawn time via a [`ComponentBundle`] — every component in the bundle must already be registered.
+
+```rust
+use esc::prelude::*;
+
+struct Position { x: i32, y: i32 }
+struct Velocity { x: i32, y: i32 }
+
+let mut world = World::new()
+    .with_component::<Position>()
+    .with_component::<Velocity>();
 let entity = world.spawn(
     ComponentBundle::new()
         .with(Position { x: 0, y: 0 })
@@ -63,11 +88,12 @@ let entity = world.spawn(
 
 assert!(world.contains::<Position>(entity));
 let pos = world.get::<Position>(entity).unwrap();
+assert_eq!((pos.x, pos.y), (0, 0));
 ```
 
 ### Resources
 
-Resources are world-level singletons keyed by type, used for ambient state that does not belong to any entity.
+Resources are world-level singletons keyed by type, used for ambient state that does not belong to any entity. Unlike components, resources need no registration.
 
 ```rust
 use esc::prelude::*;
@@ -78,6 +104,7 @@ let mut world = World::new();
 world.insert_resource(Time { seconds: 0.0 });
 
 let time = world.resource::<Time>().unwrap();
+assert_eq!(time.seconds, 0.0);
 ```
 
 Systems read resources through `&World`. To *mutate* a resource from a system, see [Mutable Systems](#mutable-systems).
@@ -224,7 +251,9 @@ fn sum_positions(current: Option<&Position>, changes: Changes<Position>) -> Opti
 }
 
 fn main() {
-    let mut world = World::new();
+    let mut world = World::new()
+        .with_component::<Position>()
+        .with_component::<Velocity>();
     let entity = world.spawn(
         ComponentBundle::new()
             .with(Position { x: 0, y: 0 })
@@ -371,14 +400,16 @@ Under `.parallel_reduce()`, each `(component, entity)` reduction group runs on i
 
 ### Lifecycle Events / Change Detection
 
-Track what entered, changed, or left the world each tick. Opt in per component type:
+Track what entered, changed, or left the world each tick. Opt in per component type (the type must be registered first):
 
 ```rust
 use esc::prelude::*;
 
 struct Position;
 
-let mut world = World::new().with_tracked::<Position>();
+let world = World::new()
+    .with_component::<Position>()
+    .with_tracked::<Position>();
 ```
 
 Once a type is tracked, queries and the world expose **two visibility windows**:
@@ -390,6 +421,8 @@ struct Position;
 struct Microbe;
 
 let world = World::new()
+    .with_component::<Position>()
+    .with_component::<Microbe>()
     .with_tracked::<Position>()
     .with_tracked::<Microbe>();
 
@@ -436,20 +469,20 @@ The public API is exported from the crate root and from `esc::prelude::*`. Modul
 use esc::prelude::*;
 ```
 
-For more, the integration tests under `tests/` are worked examples, and the design history lives under `docs/feature/*`.
+For more, the integration tests under `tests/` are worked examples, and the design history lives under `docs/`.
 
-[`World`]: src/world.rs
-[`World::flush_events`]: src/world.rs
-[`World::spawn`]: src/world.rs
-[`Resource`]: src/resource.rs
-[`Proposal`]: src/proposal.rs
-[`Proposals`]: src/proposal.rs
-[`Reducer`]: src/reducer.rs
-[`Changes<C>`]: src/component.rs
-[`ComponentBundle`]: src/component.rs
-[`Phase`]: src/phase.rs
-[`Schedule`]: src/schedule.rs
-[`Schedule::step`]: src/schedule.rs
-[`Query`]: src/query.rs
-[`DefaultStrategy`]: src/phase.rs
-[`SystemExt::when`]: src/system.rs
+[`World`]: crate::World
+[`World::flush_events`]: crate::World::flush_events
+[`World::spawn`]: crate::World::spawn
+[`Resource`]: crate::Resource
+[`Proposal`]: crate::Proposal
+[`Proposals`]: crate::Proposals
+[`Reducer`]: crate::Reducer
+[`Changes<C>`]: crate::Changes
+[`ComponentBundle`]: crate::ComponentBundle
+[`Phase`]: crate::Phase
+[`Schedule`]: crate::Schedule
+[`Schedule::step`]: crate::Schedule::step
+[`Query`]: crate::Query
+[`DefaultStrategy`]: crate::DefaultStrategy
+[`SystemExt::when`]: crate::SystemExt::when
