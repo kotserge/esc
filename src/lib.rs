@@ -1,12 +1,4 @@
-//! ESC — an ECS variant built around **proposal-based mutation with per-component reducers**.
-//!
-//! Systems are read-only: a [`System`] inspects the [`World`] and emits [`Proposal`]s
-//! instead of mutating it. A [`Schedule`] collects every proposal, groups the changes
-//! per `(component type, entity)`, and lets the registered [`Reducer`] collapse each
-//! group into the next value. Mutation is applied once, after reduction.
-//!
-//! The integration tests are worked examples; `tests/it-conway-game-of-life.rs` is the
-//! canonical one. Import the public API from the crate root or the [`prelude`].
+#![doc = include_str!("../README.md")]
 
 mod change_log;
 mod column;
