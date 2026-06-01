@@ -488,7 +488,14 @@ impl Phase {
         let spawn_count = spawns.len();
         let despawn_count = despawns.len();
         for bundle in spawns {
-            let type_ids: Vec<TypeId> = bundle.parts.iter().map(|(t, _)| *t).collect();
+            // The per-type `added` events need the bundle's type ids, but only when something
+            // is tracked; with no tracked types the collect is pure waste (`record_spawn_events`
+            // still records the entity-level `spawned` from an empty slice).
+            let type_ids: Vec<TypeId> = if world.tracked_mask != 0 {
+                bundle.parts.iter().map(|(t, _)| *t).collect()
+            } else {
+                Vec::new()
+            };
             let entity = world.spawn(bundle);
             world.record_spawn_events(entity, &type_ids);
         }
