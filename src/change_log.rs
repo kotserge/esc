@@ -105,7 +105,7 @@ impl<'w> PendingEvents<'w> {
     /// Panics if `C` was not registered via [`World::track`](World::track).
     pub fn removed<C: Component>(&self) -> impl Iterator<Item = EntityId> + '_ {
         let id = require_tracked_id::<C>(self.world);
-        self.world.change_log.pending.per_component[id.0 as usize]
+        self.world.change_log.pending.per_component[id.index()]
             .removed
             .iter()
             .copied()

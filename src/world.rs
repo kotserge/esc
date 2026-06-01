@@ -149,19 +149,19 @@ impl World {
         if i >= self.signatures.len() {
             self.signatures.resize(i + 1, 0);
         }
-        self.signatures[i] |= 1u64 << id.0;
+        self.signatures[i] |= id.mask();
     }
 
     /// Clears `entity`'s bit for `id`. No-op if the index is not covered yet.
     fn clear_signature_bit(&mut self, entity: EntityId, id: ComponentId) {
         if let Some(sig) = self.signatures.get_mut(entity.index() as usize) {
-            *sig &= !(1u64 << id.0);
+            *sig &= !id.mask();
         }
     }
 
     /// Whether the component with `id` opted into lifecycle tracking via [`track`](Self::track).
     pub(crate) fn is_tracked(&self, id: ComponentId) -> bool {
-        self.tracked_mask & (1u64 << id.0) != 0
+        self.tracked_mask & id.mask() != 0
     }
 
     /// The [`ComponentId`] for `C`, panicking if `C` has not been registered. Every
@@ -256,7 +256,7 @@ impl World {
         // a despawn reads which tracked components an entity holds from
         // `signature & tracked_mask`, and those entities' signatures already carry C's
         // bit — so a late `track::<C>` retroactively covers them with no backfill.
-        self.tracked_mask |= 1u64 << id.0;
+        self.tracked_mask |= id.mask();
     }
 
     /// Builder-style counterpart to [`track`](Self::track).
@@ -390,7 +390,7 @@ impl World {
     /// Panics if `C` was not registered via [`Self::track`].
     pub fn removed<C: Component>(&self) -> impl Iterator<Item = EntityId> + '_ {
         let id = require_tracked_id::<C>(self);
-        self.change_log.published.per_component[id.0 as usize]
+        self.change_log.published.per_component[id.index()]
             .removed
             .iter()
             .copied()
@@ -425,7 +425,7 @@ impl World {
     /// Inserts `component` on `entity`, returning the previous value if one was present.
     pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
         let id = self.require_component_id::<C>();
-        let previous = self.columns[id.0 as usize]
+        let previous = self.columns[id.index()]
             .as_any_mut()
             .downcast_mut::<TypedColumn<C>>()
             .expect("BUG: column type mismatch")
@@ -441,7 +441,7 @@ impl World {
     /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn remove<C: Component>(&mut self, entity: EntityId) -> Option<C> {
         let id = self.require_component_id::<C>();
-        let removed = self.columns[id.0 as usize]
+        let removed = self.columns[id.index()]
             .as_any_mut()
             .downcast_mut::<TypedColumn<C>>()
             .expect("BUG: column type mismatch")
@@ -458,7 +458,7 @@ impl World {
     /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn get<C: Component>(&self, entity: EntityId) -> Option<&C> {
         let id = self.require_component_id::<C>();
-        self.columns[id.0 as usize]
+        self.columns[id.index()]
             .get_any(entity)?
             .downcast_ref::<C>()
     }
@@ -469,7 +469,7 @@ impl World {
     /// Panics if `C` was not registered via [`register`](Self::register).
     pub fn contains<C: Component>(&self, entity: EntityId) -> bool {
         let id = self.require_component_id::<C>();
-        self.columns[id.0 as usize].contains(entity)
+        self.columns[id.index()].contains(entity)
     }
 
     /// Starts a [`Query`] over this world.
@@ -479,7 +479,7 @@ impl World {
 
     pub(crate) fn column(&self, type_id: &TypeId) -> Option<&dyn ErasedColumn> {
         let id = self.component_id(*type_id)?;
-        Some(self.columns[id.0 as usize].as_ref())
+        Some(self.columns[id.index()].as_ref())
     }
 
     /// Borrows `entity`'s value in the column with [`ComponentId`] `id`, or `None` if
@@ -489,7 +489,7 @@ impl World {
         id: ComponentId,
         entity: EntityId,
     ) -> Option<&(dyn Any + Send + Sync)> {
-        self.columns[id.0 as usize].get_any(entity)
+        self.columns[id.index()].get_any(entity)
     }
 
     /// Inserts `value` into the column with [`ComponentId`] `id` and sets the signature
@@ -500,7 +500,7 @@ impl World {
         entity: EntityId,
         value: AnyComponent,
     ) {
-        self.columns[id.0 as usize].insert_erased(entity, value);
+        self.columns[id.index()].insert_erased(entity, value);
         self.set_signature_bit(entity, id);
     }
 
@@ -520,7 +520,7 @@ impl World {
     /// Removes `entity` from the column with [`ComponentId`] `id`, clearing the signature
     /// bit. Returns whether a value was present.
     pub(crate) fn raw_remove_by_id(&mut self, id: ComponentId, entity: EntityId) -> bool {
-        let removed = self.columns[id.0 as usize].remove(entity);
+        let removed = self.columns[id.index()].remove(entity);
         if removed {
             self.clear_signature_bit(entity, id);
         }
@@ -559,7 +559,7 @@ impl World {
         if !self.is_tracked(id) {
             return;
         }
-        let events = &mut self.change_log.pending.per_component[id.0 as usize];
+        let events = &mut self.change_log.pending.per_component[id.index()];
         if was_present {
             events.changed.insert(entity);
         } else {
@@ -574,7 +574,7 @@ impl World {
         if !self.is_tracked(id) {
             return;
         }
-        self.change_log.pending.per_component[id.0 as usize]
+        self.change_log.pending.per_component[id.index()]
             .removed
             .insert(entity);
     }
@@ -588,7 +588,7 @@ impl World {
             if let Some(id) = self.component_id(*type_id)
                 && self.is_tracked(id)
             {
-                self.change_log.pending.per_component[id.0 as usize]
+                self.change_log.pending.per_component[id.index()]
                     .added
                     .insert(entity);
             }

@@ -327,13 +327,13 @@ impl Phase {
                         value,
                     } => {
                         let id = world.require_component_id_for(type_id);
-                        let bucket = &mut buckets[id.0 as usize];
+                        let bucket = &mut buckets[id.index()];
                         bucket.type_id = Some(type_id);
                         bucket.changes.push((entity, ErasedChange::Set(value)));
                     }
                     ProposalKind::Remove { entity, type_id } => {
                         let id = world.require_component_id_for(type_id);
-                        let bucket = &mut buckets[id.0 as usize];
+                        let bucket = &mut buckets[id.index()];
                         bucket.type_id = Some(type_id);
                         bucket.changes.push((entity, ErasedChange::Remove));
                     }
@@ -361,7 +361,7 @@ impl Phase {
             vec![None; world.columns.len()];
         for (type_id, reducer) in &self.reducers {
             if let Some(cid) = world.component_id(*type_id) {
-                reducer_by_id[cid.0 as usize] = Some(reducer);
+                reducer_by_id[cid.index()] = Some(reducer);
             }
         }
 
@@ -525,7 +525,7 @@ fn dispatch_reducer(
     reducer_by_id: &[Option<&Arc<dyn ErasedReducer>>],
     default_strategy: Option<DefaultStrategy>,
 ) -> Option<AnyComponent> {
-    match reducer_by_id[id.0 as usize] {
+    match reducer_by_id[id.index()] {
         Some(reducer) => reducer.reduce(current, changes),
         None => match default_strategy {
             Some(strategy) => strategy.reduce(current, changes),

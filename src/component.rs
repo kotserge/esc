@@ -17,6 +17,19 @@ impl<T: Any + Send + Sync> Component for T {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ComponentId(pub(crate) u16);
 
+impl ComponentId {
+    /// This id as a dense array index into the world's columns, signatures, and
+    /// change-log buffers.
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The single-bit mask for this id within a `u64` component signature.
+    pub(crate) fn mask(self) -> u64 {
+        1u64 << self.0
+    }
+}
+
 /// The maximum number of component types that may be registered in one world.
 ///
 /// A query signature is a `u64` bitmask with one bit per [`ComponentId`], so a world

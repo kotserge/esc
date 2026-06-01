@@ -56,7 +56,7 @@ impl<'w> Query<'w> {
     pub fn with<C: Component>(mut self) -> Self {
         let id = self.world.require_component_id::<C>();
         self.with.push(TypeId::of::<C>());
-        self.with_mask |= 1u64 << id.0;
+        self.with_mask |= id.mask();
         self
     }
 
@@ -67,7 +67,7 @@ impl<'w> Query<'w> {
     #[must_use]
     pub fn without<C: Component>(mut self) -> Self {
         let id = self.world.require_component_id::<C>();
-        self.without_mask |= 1u64 << id.0;
+        self.without_mask |= id.mask();
         self
     }
 
@@ -288,7 +288,7 @@ fn buffer_contains(
 ) -> bool {
     // The id came from `require_tracked_id`, so it indexes a real slot (both buffers
     // grow at register).
-    let events = &buffer.per_component[id.0 as usize];
+    let events = &buffer.per_component[id.index()];
     match kind {
         EventKind::Added => events.added.contains(&entity),
         EventKind::Changed => events.changed.contains(&entity),
