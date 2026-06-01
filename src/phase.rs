@@ -272,7 +272,12 @@ impl Phase {
             return PhaseReport::counts(0, 0, 0, 0);
         }
 
-        world.lock_resources(&self.name, &self.mut_resources);
+        // A read-only phase declares no `&mut R`, so the lock guards nothing —
+        // `assert_unlocked` only ever fires for a declared resource. Skip it (and its per-step
+        // `String` allocation); `unlock_resources` below stays unconditional (`None -> None`).
+        if !self.mut_resources.is_empty() {
+            world.lock_resources(&self.name, &self.mut_resources);
+        }
 
         let result = catch_unwind(AssertUnwindSafe(|| {
             if self.parallel {
