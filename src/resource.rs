@@ -21,7 +21,11 @@ impl Resources {
     pub(crate) fn insert<R: Resource>(&mut self, resource: R) -> Option<R> {
         self.by_type
             .insert(TypeId::of::<R>(), Box::new(resource))
-            .map(|previous| *previous.downcast::<R>().unwrap())
+            .map(|previous| {
+                *previous
+                    .downcast::<R>()
+                    .expect("BUG: resource type mismatch")
+            })
     }
 
     /// Borrows the resource of type `R`, if present.
@@ -40,6 +44,6 @@ impl Resources {
     pub(crate) fn remove<R: Resource>(&mut self) -> Option<R> {
         self.by_type
             .remove(&TypeId::of::<R>())
-            .map(|boxed| *boxed.downcast::<R>().unwrap())
+            .map(|boxed| *boxed.downcast::<R>().expect("BUG: resource type mismatch"))
     }
 }
