@@ -14,6 +14,12 @@ Hence, the current world is the input, the proposals are the systems' outputs, a
 
 This framework is heavily inspired by [bevy](https://github.com/bevyengine/bevy) and [entt](https://github.com/skypjack/entt) and I recommend using them instead if time-stepped simulations is not what you need.
 
+## Examples
+
+- [Conway's Game of Life](https://github.com/kotserge/conways-game-of-life)
+- [Traffic Simulation](https://github.com/kotserge/traffic-simulation)
+- [Evolution Simulation](https://github.com/kotserge/evolution-simulation)
+
 ## How this differs from a traditional ECS
 
 In a traditional ECS, a system both reads and writes the world directly; later systems observe the mutations of earlier ones, and the framework's job is to arbitrate that ordering. Here, the framing is different: **a tick is a discrete transformation, and systems describe state changes against the current state rather than performing them**. Every system in a phase observes the same starting world; nothing mutates until every system has finished proposing. The schedule's job is to:
@@ -490,9 +496,3 @@ For more, the integration tests under `tests/` are worked examples, and the desi
 [`Query`]: crate::Query
 [`DefaultStrategy`]: crate::DefaultStrategy
 [`SystemExt::when`]: crate::SystemExt::when
-
-## Examples
-
-- [Conway's Game of Life](https://github.com/kotserge/conways-game-of-life)
-- [Traffic Simulation](https://github.com/kotserge/traffic-simulation)
-- [Evolution Simulation](https://github.com/kotserge/evolution-simulation)
