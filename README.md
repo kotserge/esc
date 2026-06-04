@@ -1,14 +1,18 @@
 # ECS Framework
 
 > Working title: the crate ships as `esc` (use `esc = ...` in `Cargo.toml`, `use esc::prelude::*;` in code). The name is provisional.
+-- misspelled & won't fix, as I am used to it now
 
 ## Overview
 
 An ECS variant built around the idea that **a tick is a transformation from one consistent world state to the next** — the same model that drives time-stepped simulations in physics, cellular automata, and CFD: read state at time *t*, compute proposed changes against that snapshot, apply them atomically to produce state at *t+1*. This framework applies that model to ECS.
 
 Concretely: systems are read-only. They observe the current state and return [`Proposals`] — descriptions of the changes they would like the next state to reflect. The [`Schedule`] gathers every proposal, groups them per `(component, entity)`, and lets a registered [`Reducer`] collapse each group into the next value. Mutation happens once per tick, after all reduction is done.
+Hence, the current world is the input, the proposals are the systems' outputs, and the next world is what the reducers compute from both.
 
-The model trades a small amount of ceremony for a sharper mental picture: the current world is the input, the proposals are the systems' outputs, and the next world is what the reducers compute from both. Two systems proposing changes to the same component on the same entity is not a conflict — it is one more input to the reducer. The framework has a public API that fits on one page, leans on a single external dependency ([rayon](https://crates.io/crates/rayon)) for its work-stealing pool, and supports opt-in per-phase parallelism that doesn't change the surface a single system author sees.
+![World Transition](assets/world-transition.png)
+
+This framework is heavily inspired by [bevy](https://github.com/bevyengine/bevy) and [entt](https://github.com/skypjack/entt) and I recommend using them instead if time-stepped simulations is not what you need.
 
 ## How this differs from a traditional ECS
 
@@ -486,3 +490,9 @@ For more, the integration tests under `tests/` are worked examples, and the desi
 [`Query`]: crate::Query
 [`DefaultStrategy`]: crate::DefaultStrategy
 [`SystemExt::when`]: crate::SystemExt::when
+
+## Examples
+
+- [Conway's Game of Life](https://github.com/kotserge/conways-game-of-life)
+- [Traffic Simulation](https://github.com/kotserge/traffic-simulation)
+- [Evolution Simulation](https://github.com/kotserge/evolution-simulation)
