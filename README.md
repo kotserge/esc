@@ -3,6 +3,8 @@
 > Working title: the crate ships as `esc` (use `esc = ...` in `Cargo.toml`, `use esc::prelude::*;` in code). The name is provisional.
 -- misspelled & won't fix, as I am used to it now
 
+![Example - Traffic Simulation](assets/traffic-simulation.gif)
+
 ## Overview
 
 An ECS variant built around the idea that **a tick is a transformation from one consistent world state to the next** — the same model that drives time-stepped simulations in physics, cellular automata, and CFD: read state at time *t*, compute proposed changes against that snapshot, apply them atomically to produce state at *t+1*. This framework applies that model to ECS.
