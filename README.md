@@ -7,10 +7,14 @@
 
 ## Overview
 
-An ECS variant built around the idea that **a tick is a transformation from one consistent world state to the next** — the same model that drives time-stepped simulations in physics, cellular automata, and CFD: read state at time *t*, compute proposed changes against that snapshot, apply them atomically to produce state at *t+1*. This framework applies that model to ECS.
+In a traditional ECS, a system both reads and writes the world directly; later systems observe the mutations of earlier ones, and the framework's job is to arbitrate that ordering. Here, the framing is different: **a tick is a discrete transformation, and systems describe state changes against the current state rather than performing them**. Every system in a phase observes the same starting world; nothing mutates until every system has finished proposing. The schedule's job is to:
 
-Concretely: systems are read-only. They observe the current state and return [`Proposals`] — descriptions of the changes they would like the next state to reflect. The [`Schedule`] gathers every proposal, groups them per `(component, entity)`, and lets a registered [`Reducer`] collapse each group into the next value. Mutation happens once per tick, after all reduction is done.
-Hence, the current world is the input, the proposals are the systems' outputs, and the next world is what the reducers compute from both.
+1. Run every system against the current world.
+2. Bucket all proposed `Set` / `Remove` changes by `(component type, entity)`.
+3. Hand each bucket to its registered reducer; the reducer decides the next value for that pair.
+4. Apply the resulting mutations — despawn first, then component reductions, then spawn — in a single serial pass.
+
+The consequence: two systems both proposing a change to the same component on the same entity is a **normal case**, not a conflict. The reducer is the single point that decides how their contributions combine — sum, max, last-write-wins, custom logic. Order between systems and between their proposals is not a contract; reducers must be commutative.
 
 ![World Transition](assets/world-transition.png)
 
@@ -21,17 +25,6 @@ This framework is heavily inspired by [bevy](https://github.com/bevyengine/bevy)
 - [Conway's Game of Life](https://github.com/kotserge/conways-game-of-life)
 - [Traffic Simulation](https://github.com/kotserge/traffic-simulation)
 - [Evolution Simulation](https://github.com/kotserge/evolution-simulation)
-
-## How this differs from a traditional ECS
-
-In a traditional ECS, a system both reads and writes the world directly; later systems observe the mutations of earlier ones, and the framework's job is to arbitrate that ordering. Here, the framing is different: **a tick is a discrete transformation, and systems describe state changes against the current state rather than performing them**. Every system in a phase observes the same starting world; nothing mutates until every system has finished proposing. The schedule's job is to:
-
-1. Run every system against the current world.
-2. Bucket all proposed `Set` / `Remove` changes by `(component type, entity)`.
-3. Hand each bucket to its registered reducer; the reducer decides the next value for that pair.
-4. Apply the resulting mutations — despawn first, then component reductions, then spawn — in a single serial pass.
-
-The consequence: two systems both proposing a change to the same component on the same entity is a **normal case**, not a conflict. The reducer is the single point that decides how their contributions combine — sum, max, last-write-wins, custom logic. Order between systems and between their proposals is not a contract; reducers must be commutative.
 
 ## Concepts
 
