@@ -1,13 +1,13 @@
 //! Querying the world for entities that match a set of component filters.
 
 use crate::{
-    change_log::ChangeLogBuffer,
     column::ErasedColumn,
     component::{Component, ComponentId},
     entity::EntityId,
     world::{World, require_tracked_id},
 };
 use std::any::TypeId;
+use std::collections::HashSet;
 
 /// A filter over the entities in a [`World`].
 ///
@@ -156,25 +156,34 @@ impl<'w> IntoIterator for Query<'w> {
             event_filters,
         } = self;
 
-        let candidates = if with.is_empty() {
-            Candidates::All(Box::new(world.entities()))
-        } else {
-            // Walk the smallest `with` column; the bitmask check then confirms the
-            // rest of the filters per candidate. Every `with` type was resolved (and
-            // its bit set) when the filter was added, so a column is always present —
-            // the empty fallback is unreachable but kept defensive.
-            match with
-                .iter()
-                .filter_map(|type_id| world.column(type_id).map(|column| (*type_id, column)))
-                .min_by_key(|(_, column)| column.len())
-            {
-                Some((type_id, column)) => Candidates::Column {
-                    column,
-                    type_id,
-                    pos: 0,
-                },
-                None => Candidates::All(Box::new(std::iter::empty())),
+        // Candidate selection picks the smallest set the result is contained in: the
+        // smallest `with` column or the smallest event-filter set (idea-4 P1). An
+        // event query's matches are a subset of each of its event sets, which are
+        // typically a handful of ids on a world of many — walking the event set turns
+        // an O(live entities) scan into O(events). Every `with` type was resolved
+        // (and its bit set) when the filter was added, so a column is always present —
+        // the empty fallback is unreachable but kept defensive.
+        let smallest_column = with
+            .iter()
+            .filter_map(|type_id| world.column(type_id).map(|column| (*type_id, column)))
+            .min_by_key(|(_, column)| column.len());
+        let smallest_events = event_filters
+            .iter()
+            .map(|filter| event_filter_set(world, *filter))
+            .min_by_key(|set| set.len());
+
+        let candidates = match (smallest_column, smallest_events) {
+            (Some((_, column)), Some(events)) if events.len() < column.len() => {
+                Candidates::Events(Box::new(events.iter().copied()))
             }
+            (Some((type_id, column)), _) => Candidates::Column {
+                column,
+                type_id,
+                pos: 0,
+            },
+            (None, Some(events)) => Candidates::Events(Box::new(events.iter().copied())),
+            (None, None) if with.is_empty() => Candidates::All(Box::new(world.entities())),
+            (None, None) => Candidates::All(Box::new(std::iter::empty())),
         };
 
         QueryIter {
@@ -195,6 +204,11 @@ impl<'w> IntoIterator for Query<'w> {
 /// skip the `EntityId → slot` hash (idea-3 D2b).
 enum Candidates<'w> {
     All(Box<dyn Iterator<Item = EntityId> + 'w>),
+    /// Drawn from a lifecycle event set (idea-4 P1). Same shape as `All`, but each
+    /// candidate must additionally pass a liveness check: an event set can carry ids
+    /// despawned since the event was recorded (a recycled index would even pass the
+    /// signature test against the *new occupant's* signature).
+    Events(Box<dyn Iterator<Item = EntityId> + 'w>),
     Column {
         column: &'w dyn ErasedColumn,
         type_id: TypeId,
@@ -218,8 +232,9 @@ impl<'w> Iterator for QueryIter<'w> {
         loop {
             // Pull the next candidate (and its dense-slot hint) first, so the
             // `&mut candidates` borrow is released before the `&self` filter check.
-            let (entity, candidate) = match &mut self.candidates {
-                Candidates::All(iter) => (iter.next()?, None),
+            let (entity, candidate, needs_liveness) = match &mut self.candidates {
+                Candidates::All(iter) => (iter.next()?, None, false),
+                Candidates::Events(iter) => (iter.next()?, None, true),
                 Candidates::Column {
                     column,
                     type_id,
@@ -237,9 +252,12 @@ impl<'w> Iterator for QueryIter<'w> {
                         column,
                         index,
                     };
-                    (entities[index], Some(hint))
+                    (entities[index], Some(hint), false)
                 }
             };
+            if needs_liveness && !self.world.exists(entity) {
+                continue;
+            }
             if self.passes(entity) {
                 return Some(EntityView {
                     id: entity,
@@ -271,34 +289,26 @@ impl<'w> QueryIter<'w> {
 }
 
 fn event_filter_matches(world: &World, filter: EventFilter, entity: EntityId) -> bool {
-    let (buffer, id, kind) = match filter {
-        EventFilter::PublishedAdded(id) => (&world.change_log.published, id, EventKind::Added),
-        EventFilter::PublishedChanged(id) => (&world.change_log.published, id, EventKind::Changed),
-        EventFilter::PendingAdded(id) => (&world.change_log.pending, id, EventKind::Added),
-        EventFilter::PendingChanged(id) => (&world.change_log.pending, id, EventKind::Changed),
+    event_filter_set(world, filter).contains(&entity)
+}
+
+/// The event set a filter intersects against. Shared by per-candidate matching and by
+/// candidate-set selection (idea-4 P1), which walks the smallest of these directly.
+/// The id came from `require_tracked_id`, so it indexes a real slot (both buffers grow
+/// at register).
+fn event_filter_set(world: &World, filter: EventFilter) -> &HashSet<EntityId> {
+    let (buffer, id, added) = match filter {
+        EventFilter::PublishedAdded(id) => (&world.change_log.published, id, true),
+        EventFilter::PublishedChanged(id) => (&world.change_log.published, id, false),
+        EventFilter::PendingAdded(id) => (&world.change_log.pending, id, true),
+        EventFilter::PendingChanged(id) => (&world.change_log.pending, id, false),
     };
-    buffer_contains(buffer, id, kind, entity)
-}
-
-fn buffer_contains(
-    buffer: &ChangeLogBuffer,
-    id: ComponentId,
-    kind: EventKind,
-    entity: EntityId,
-) -> bool {
-    // The id came from `require_tracked_id`, so it indexes a real slot (both buffers
-    // grow at register).
     let events = &buffer.per_component[id.index()];
-    match kind {
-        EventKind::Added => events.added.contains(&entity),
-        EventKind::Changed => events.changed.contains(&entity),
+    if added {
+        &events.added
+    } else {
+        &events.changed
     }
-}
-
-#[derive(Clone, Copy)]
-enum EventKind {
-    Added,
-    Changed,
 }
 
 /// A read-only handle to one matched entity, valid for the duration of iteration.

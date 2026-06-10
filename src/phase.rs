@@ -32,7 +32,11 @@ use std::{
 
 /// A built-in fallback strategy for proposals targeting a component type with no
 /// per-type [`Reducer`] registered on the phase. See [`Phase::with_default_strategy`].
+///
+/// Marked `#[non_exhaustive]`: more built-in strategies may be added without a
+/// breaking change, so consumers must match with a wildcard arm.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum DefaultStrategy {
     /// Keep the value from the last `Set` change in system order; a final
     /// `Remove` leaves the component absent.
@@ -69,8 +73,13 @@ enum PhaseEntry {
 pub struct Phase {
     name: String,
     entries: Vec<PhaseEntry>,
-    mut_resources: HashSet<TypeId>,
-    reducers: HashMap<TypeId, Arc<dyn ErasedReducer>>,
+    // A `Vec` rather than a set: it is cloned into the world's lock on every mut step
+    // and probed linearly on every `World::resource` read while locked (idea-4 P7);
+    // duplicate detection at registration scans it, which is fine at builder time.
+    mut_resources: Vec<TypeId>,
+    // The registered type name rides along so step-time panics about a reducer (or
+    // the lack of one) can name the type instead of printing an opaque `TypeId`.
+    reducers: HashMap<TypeId, (&'static str, Arc<dyn ErasedReducer>)>,
     default_strategy: Option<DefaultStrategy>,
     parallel: bool,
     parallel_reduce: bool,
@@ -82,7 +91,7 @@ impl Phase {
         Self {
             name: name.into(),
             entries: Vec::new(),
-            mut_resources: HashSet::new(),
+            mut_resources: Vec::new(),
             reducers: HashMap::new(),
             default_strategy: None,
             parallel: false,
@@ -178,16 +187,21 @@ impl Phase {
         S: IntoErasedMutSystem<M>,
     {
         let erased = system.into_erased();
-        for id in erased.resource_type_ids() {
+        for (id, name) in erased
+            .resource_type_ids()
+            .iter()
+            .zip(erased.resource_type_names())
+        {
             // Duplicate-detection is reported on first collision; the partially
             // populated `mut_resources` is discarded along with `self` since the
             // builder consumes by value and a panic unwinds past the caller.
-            if !self.mut_resources.insert(*id) {
+            if self.mut_resources.contains(id) {
                 panic!(
-                    "phase '{}' already has a mutable system declaring &mut {:?}",
-                    self.name, id
+                    "phase '{}' already has a mutable system declaring &mut {name}",
+                    self.name
                 );
             }
+            self.mut_resources.push(*id);
         }
         self.entries.push(PhaseEntry::Mut(erased));
         self
@@ -197,8 +211,13 @@ impl Phase {
     /// replacing any previous one.
     #[must_use]
     pub fn with_reducer<C: Component, R: Reducer<C>>(mut self, reducer: R) -> Self {
-        self.reducers
-            .insert(TypeId::of::<C>(), Arc::new(Erased::<C, R>::new(reducer)));
+        self.reducers.insert(
+            TypeId::of::<C>(),
+            (
+                std::any::type_name::<C>(),
+                Arc::new(Erased::<C, R>::new(reducer)),
+            ),
+        );
         self
     }
 
@@ -236,6 +255,12 @@ impl Phase {
     /// # Panics
     /// - Panics if a `Set` or `Remove` proposal targets a component type with no
     ///   registered reducer on this phase and the phase has no default strategy set.
+    ///   Reducer coverage is validated up front, before despawns or any other
+    ///   mutation, so this panic leaves the world exactly as the systems saw it.
+    /// - Panics if this phase carries a reducer for a component type the world never
+    ///   registered — the reducer could otherwise never run, silently degrading to
+    ///   the default strategy (or to the missing-reducer panic, blaming the wrong
+    ///   cause).
     /// - Panics if any mutable system on this phase declares `&mut R` but `R` is
     ///   not present on the world.
     /// - Panics if any system in this phase calls [`World::resource`] for a
@@ -244,9 +269,10 @@ impl Phase {
     /// # Consistency
     /// After return *or* panic during system execution, every resource on the
     /// world at entry is on the world at exit, and the phase-scope resource
-    /// lock is released. (The missing-reducer panic during the reduce/apply pass
-    /// may still leave component state half-applied — a known limitation of the
-    /// current reduce-before-apply ordering.)
+    /// lock is released. The reduce/apply pass's own panics (missing reducer,
+    /// unregistered reducer or proposal type) fire during pre-apply validation,
+    /// before any despawn or component mutation. A panic inside a *user* reducer
+    /// can still leave the step's mutations partially applied.
     ///
     /// Under [`parallel`](Self::parallel), per-system mut resources are taken out of
     /// the world before the fan-out and put back after join — including on panic. If
@@ -329,17 +355,22 @@ impl Phase {
                     ProposalKind::Set {
                         entity,
                         type_id,
+                        type_name,
                         value,
                     } => {
-                        let id = world.require_component_id_for(type_id);
+                        let id = world.require_component_id_named(type_id, type_name);
                         let bucket = &mut buckets[id.index()];
-                        bucket.type_id = Some(type_id);
+                        bucket.type_name = Some(type_name);
                         bucket.changes.push((entity, ErasedChange::Set(value)));
                     }
-                    ProposalKind::Remove { entity, type_id } => {
-                        let id = world.require_component_id_for(type_id);
+                    ProposalKind::Remove {
+                        entity,
+                        type_id,
+                        type_name,
+                    } => {
+                        let id = world.require_component_id_named(type_id, type_name);
                         let bucket = &mut buckets[id.index()];
-                        bucket.type_id = Some(type_id);
+                        bucket.type_name = Some(type_name);
                         bucket.changes.push((entity, ErasedChange::Remove));
                     }
                     ProposalKind::Spawn { bundle } => spawns.push(bundle),
@@ -349,6 +380,46 @@ impl Phase {
                 }
             }
         }
+
+        // Resolve each reducer to its column's `ComponentId` once per step (≤ M entries),
+        // so reduce/apply index an array by id instead of hashing a `TypeId` per group.
+        // A reducer for a type the world never registered is a programming error: it
+        // could never run, silently degrading to the default strategy (idea-4 L4).
+        let mut reducer_by_id: Vec<Option<&Arc<dyn ErasedReducer>>> =
+            vec![None; world.columns.len()];
+        for (type_id, (type_name, reducer)) in &self.reducers {
+            match world.component_id(*type_id) {
+                Some(cid) => reducer_by_id[cid.index()] = Some(reducer),
+                None => panic!(
+                    "phase '{}' carries a reducer for `{type_name}`, which is not registered \
+                     on the world; register the component before driving the schedule",
+                    self.name
+                ),
+            }
+        }
+
+        // Validate reducer coverage before any mutation (idea-4 L3): by now the buckets
+        // know every targeted component type, so a missing reducer can panic while the
+        // world is still exactly as the systems saw it — no half-applied state.
+        if self.default_strategy.is_none() {
+            for (index, bucket) in buckets.iter().enumerate() {
+                if !bucket.changes.is_empty() && reducer_by_id[index].is_none() {
+                    missing_reducer_panic(
+                        &self.name,
+                        bucket
+                            .type_name
+                            .expect("a non-empty bucket carries its type name"),
+                    );
+                }
+            }
+        }
+
+        // Drop despawn targets that are not live (already-dead or stale ids): the
+        // despawn would be a no-op, but recording it would publish phantom `despawned`
+        // / per-component `removed` events — and with a recycled index the stale id
+        // would read the *new occupant's* signature (idea-4 B2). Filtering up front
+        // also keeps the report's despawn count honest (L2).
+        despawns.retain(|entity| world.exists(*entity));
 
         // Despawn before grouping: a despawn's `swap_remove` shifts dense slots, so the
         // slot-keyed grouping below must see the final post-despawn layout. Record the
@@ -360,28 +431,17 @@ impl Phase {
             world.despawn(*entity);
         }
 
-        // Resolve each reducer to its column's `ComponentId` once per step (≤ M entries),
-        // so reduce/apply index an array by id instead of hashing a `TypeId` per group.
-        let mut reducer_by_id: Vec<Option<&Arc<dyn ErasedReducer>>> =
-            vec![None; world.columns.len()];
-        for (type_id, reducer) in &self.reducers {
-            if let Some(cid) = world.component_id(*type_id) {
-                reducer_by_id[cid.index()] = Some(reducer);
-            }
-        }
-
         // Group changes per (component, entity) without a compound-key hash. Updates
         // (entity already holds the component) route through the column's array-indexed
-        // sparse slot and accumulate via a generation-stamped scratch — reused across
-        // buckets and bumped per bucket, so its clear cost is O(touched), not O(column).
-        // The rare adds (a live entity gaining the component) have no slot, so they group
-        // through a small per-bucket map sized by distinct adds. slot-present ⟹ live
-        // (despawn cleared dead entities' slots), so the drop-against-despawn check is
-        // only needed on the add path.
-        let max_column = world.columns.iter().map(|c| c.len()).max().unwrap_or(0);
-        let mut seen = vec![0u32; max_column];
-        let mut group_at = vec![0u32; max_column];
-        let mut epoch = 0u32;
+        // sparse slot and accumulate via an epoch-stamped scratch — bumped per bucket,
+        // so its clear cost is O(touched), not O(column). The scratch itself lives on
+        // the world (idea-4 P2): it is taken out for the loop, grown only to the
+        // largest column actually touched, and put back — a sparse or no-op step
+        // allocates nothing. The rare adds (a live entity gaining the component) have
+        // no slot, so they group through a small per-bucket map sized by distinct adds.
+        // slot-present ⟹ live (despawn cleared dead entities' slots), so the
+        // drop-against-despawn check is only needed on the add path.
+        let mut scratch = std::mem::take(&mut world.scratch);
         let mut grouped: Vec<Grouped> = Vec::new();
 
         for (index, bucket) in buckets.into_iter().enumerate() {
@@ -389,25 +449,28 @@ impl Phase {
                 continue;
             }
             let id = ComponentId(index as u16);
-            let type_id = bucket
-                .type_id
-                .expect("a non-empty bucket carries its type id");
+            let type_name = bucket
+                .type_name
+                .expect("a non-empty bucket carries its type name");
             let column = world.columns[index].as_ref();
-            epoch += 1;
+            scratch.ensure(column.len());
+            let epoch = scratch.next_epoch();
             let mut adds: HashMap<EntityId, usize> = HashMap::new();
             for (entity, change) in bucket.changes {
                 match column.slot_of_erased(entity) {
                     Some(slot) => {
-                        if seen[slot] == epoch {
-                            grouped[group_at[slot] as usize].changes.push(change);
+                        if scratch.seen[slot] == epoch {
+                            grouped[scratch.group_at[slot] as usize]
+                                .changes
+                                .push(change);
                         } else {
-                            seen[slot] = epoch;
-                            group_at[slot] = grouped.len() as u32;
+                            scratch.seen[slot] = epoch;
+                            scratch.group_at[slot] = grouped.len() as u32;
                             let mut changes = ErasedChanges::default();
                             changes.push(change);
                             grouped.push(Grouped {
                                 id,
-                                type_id,
+                                type_name,
                                 entity,
                                 was_update: true,
                                 changes,
@@ -426,7 +489,7 @@ impl Phase {
                                 changes.push(change);
                                 grouped.push(Grouped {
                                     id,
-                                    type_id,
+                                    type_name,
                                     entity,
                                     was_update: false,
                                     changes,
@@ -437,6 +500,7 @@ impl Phase {
                 }
             }
         }
+        world.scratch = scratch;
 
         let groups = grouped.len();
 
@@ -456,7 +520,7 @@ impl Phase {
                         let current = world.raw_get_by_id(g.id, g.entity);
                         let next = dispatch_reducer(
                             g.id,
-                            g.type_id,
+                            g.type_name,
                             g.changes,
                             current,
                             &self.name,
@@ -488,16 +552,7 @@ impl Phase {
         let spawn_count = spawns.len();
         let despawn_count = despawns.len();
         for bundle in spawns {
-            // The per-type `added` events need the bundle's type ids, but only when something
-            // is tracked; with no tracked types the collect is pure waste (`record_spawn_events`
-            // still records the entity-level `spawned` from an empty slice).
-            let type_ids: Vec<TypeId> = if world.tracked_mask != 0 {
-                bundle.parts.iter().map(|(t, _)| *t).collect()
-            } else {
-                Vec::new()
-            };
-            let entity = world.spawn(bundle);
-            world.record_spawn_events(entity, &type_ids);
+            world.spawn_recorded(bundle);
         }
 
         PhaseReport::counts(proposals, spawn_count, despawn_count, groups)
@@ -505,11 +560,11 @@ impl Phase {
 }
 
 /// A component type's collected `Set`/`Remove` changes for a step, bucketed by
-/// `ComponentId`. `type_id` is stamped on first push (used only for the no-reducer
-/// panic message); an empty bucket is skipped before it is ever read.
+/// `ComponentId`. `type_name` is stamped on first push (used only in panic messages);
+/// an empty bucket is skipped before it is ever read.
 #[derive(Default)]
 struct TypeBucket {
-    type_id: Option<TypeId>,
+    type_name: Option<&'static str>,
     changes: Vec<(EntityId, ErasedChange)>,
 }
 
@@ -519,18 +574,29 @@ struct TypeBucket {
 /// thus the added-vs-changed lifecycle split, follows from this flag.
 struct Grouped {
     id: ComponentId,
-    type_id: TypeId,
+    type_name: &'static str,
     entity: EntityId,
     was_update: bool,
     changes: ErasedChanges,
 }
 
+/// The no-reducer-no-default panic, naming the phase and the component type. Raised by
+/// the pre-apply validation in [`Phase::step`]; kept as a defensive fallback in
+/// [`dispatch_reducer`] for the same condition.
+fn missing_reducer_panic(phase_name: &str, type_name: &str) -> ! {
+    panic!(
+        "phase '{phase_name}' has no reducer registered for `{type_name}` \
+         and no default strategy set"
+    )
+}
+
 /// Reduces one group from its accumulated `changes` and pre-fetched `current`: picks the
 /// id-indexed reducer (falling back to the phase's default strategy), panicking and naming
-/// `type_id` when neither exists. Used by both the serial and parallel reduce paths.
+/// `type_name` when neither exists (unreachable in practice — `Phase::step` validates
+/// coverage before applying anything). Used by both the serial and parallel reduce paths.
 fn dispatch_reducer(
     id: ComponentId,
-    type_id: TypeId,
+    type_name: &'static str,
     changes: ErasedChanges,
     current: Option<&(dyn Any + Send + Sync)>,
     phase_name: &str,
@@ -541,10 +607,7 @@ fn dispatch_reducer(
         Some(reducer) => reducer.reduce(current, changes),
         None => match default_strategy {
             Some(strategy) => strategy.reduce(current, changes),
-            None => panic!(
-                "phase '{}' has no reducer registered for {:?} and no default strategy set",
-                phase_name, type_id
-            ),
+            None => missing_reducer_panic(phase_name, type_name),
         },
     }
 }
@@ -580,13 +643,30 @@ fn run_systems_parallel(
 ) -> Vec<Proposals> {
     use rayon::prelude::*;
 
-    let mut slots: Vec<Option<Box<dyn Any + Send>>> = entries
-        .iter()
-        .map(|entry| match entry {
-            PhaseEntry::Mut(sys) => Some(sys.take_resources(world, phase_name)),
+    // Take one system at a time so a panic mid-take (a declared resource missing)
+    // can put back everything already taken before re-raising — a plain
+    // `map(..).collect()` would drop the partially built slots during unwind and
+    // lose earlier systems' resources (idea-4 B3).
+    let mut slots: Vec<Option<Box<dyn Any + Send>>> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let slot = match entry {
+            PhaseEntry::Mut(sys) => {
+                match catch_unwind(AssertUnwindSafe(|| sys.take_resources(world, phase_name))) {
+                    Ok(bag) => Some(bag),
+                    Err(payload) => {
+                        for (entry, slot) in entries.iter().zip(slots) {
+                            if let (PhaseEntry::Mut(sys), Some(bag)) = (entry, slot) {
+                                sys.put_back(world, bag);
+                            }
+                        }
+                        resume_unwind(payload);
+                    }
+                }
+            }
             PhaseEntry::Read(_) => None,
-        })
-        .collect();
+        };
+        slots.push(slot);
+    }
 
     let world_ref: &World = &*world;
 
@@ -634,7 +714,7 @@ fn run_reduce_parallel(
                 let current = world.raw_get_by_id(g.id, g.entity);
                 let resolved = dispatch_reducer(
                     g.id,
-                    g.type_id,
+                    g.type_name,
                     g.changes,
                     current,
                     phase_name,

@@ -1,10 +1,13 @@
 # Idea 4 — Codebase review findings (2026-06-10)
 
-> **Status: findings log.** A point-in-time, full read of `src/` on `main` (`59f1048`),
-> categorized: bugs, logical/contract inconsistencies, performance, code quality, API/DX.
-> Each finding is independently promotable to a `bug/`, `refactor/`, or `feature/` task;
-> nothing here is planned work yet. The four findings in **Bugs** were each confirmed
-> with a minimal repro test (sketches inline) before being written down.
+> **Status: resolved in bulk (2026-06-10).** A point-in-time, full read of `src/` on
+> `main` (`59f1048`), categorized: bugs, logical/contract inconsistencies, performance,
+> code quality, API/DX. The four findings in **Bugs** were each confirmed with a minimal
+> repro test (sketches inline) before being written down. **Most findings have since
+> been fixed in a single implementation pass — see [`fixes.md`](fixes.md)** for what
+> changed, the post-fix measurements, and what was deliberately left open (L1 — user
+> decision; P3/P4/Q1 — promotable follow-ups). The text below is the original log,
+> unmodified except for the measurement annotations added during the drill-down.
 
 ## Scope and method
 

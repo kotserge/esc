@@ -144,7 +144,8 @@ impl StepReport {
     }
 
     /// The report for the phase named `name`, or `None` if no such phase ran this
-    /// step.
+    /// step. If several phases share the name, the first match (in registration
+    /// order) wins — iterate [`phases`](Self::phases) to see every report.
     pub fn phase(&self, name: &str) -> Option<&PhaseReport> {
         self.phases.iter().find(|(n, _)| n == name).map(|(_, r)| r)
     }

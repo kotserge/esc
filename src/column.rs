@@ -2,7 +2,7 @@
 //!
 //! Each component type's column owns its `C` values inline in a `Vec<C>` (no
 //! per-value `Box`), with a parallel `Vec<EntityId>` mapping dense index → entity
-//! and a `HashMap<EntityId, usize>` mapping entity → dense index. This replaces the
+//! and a sparse `Vec<u32>` mapping entity index → dense slot. This replaces the
 //! previous `HashMap<EntityId, Box<dyn Any>>` per type: storage allocations drop
 //! from one-per-value to amortized `Vec` growth, and the values of one type are
 //! contiguous in memory.
@@ -57,18 +57,11 @@ pub(crate) trait ErasedColumn: Send + Sync {
     /// use the typed, previous-value-returning paths without re-boxing.
     fn as_any_mut(&mut self) -> &mut (dyn Any + Send + Sync);
 
-    /// The entities in this column, in dense order. Backs query candidate
-    /// iteration and the `World::track::<C>` backfill.
+    /// The entities in this column, in dense order. Backs query candidate iteration.
     fn entities(&self) -> &[EntityId];
 
     /// Number of values stored (equal to `entities().len()`).
     fn len(&self) -> usize;
-
-    /// Whether the column holds no values. Retained as the `len`/`is_empty` pair
-    /// (kept after registration made columns permanent, so despawn no longer prunes
-    /// empties).
-    #[allow(dead_code)]
-    fn is_empty(&self) -> bool;
 }
 
 /// Sparse-set sentinel: "no dense slot for this entity index".
@@ -189,10 +182,6 @@ impl<C: Component> ErasedColumn for TypedColumn<C> {
     fn len(&self) -> usize {
         self.dense.len()
     }
-
-    fn is_empty(&self) -> bool {
-        self.dense.is_empty()
-    }
 }
 
 #[cfg(test)]
@@ -209,7 +198,7 @@ mod tests {
     #[test]
     fn round_trip_insert_get_remove() {
         let mut col = TypedColumn::<Pos>::default();
-        assert!(col.is_empty());
+        assert_eq!(col.len(), 0);
         assert_eq!(col.insert(eid(1), Pos(10)), None);
         assert_eq!(col.insert(eid(2), Pos(20)), None);
         assert_eq!(col.len(), 2);
@@ -275,7 +264,7 @@ mod tests {
         assert_eq!(col.get(eid(1)), Some(&Pos(43)));
 
         assert!(ErasedColumn::remove(&mut col, eid(1)));
-        assert!(col.is_empty());
+        assert_eq!(col.len(), 0);
         assert!(col.entities().is_empty());
     }
 
@@ -290,7 +279,7 @@ mod tests {
         assert_eq!(col.len(), 1);
         assert_eq!(col.entities(), &[eid(7)]);
         assert!(ErasedColumn::remove(&mut col, eid(7)));
-        assert!(col.is_empty());
+        assert_eq!(col.len(), 0);
     }
 
     #[test]

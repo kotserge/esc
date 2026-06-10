@@ -44,7 +44,16 @@ pub(crate) const MAX_COMPONENTS: usize = u64::BITS as usize;
 /// [`World::spawn`](crate::World::spawn) and [`Proposal::spawn`](crate::Proposal::spawn).
 #[derive(Default)]
 pub struct ComponentBundle {
-    pub(crate) parts: Vec<(TypeId, AnyComponent)>,
+    pub(crate) parts: Vec<BundlePart>,
+}
+
+/// One component in a [`ComponentBundle`]: its `TypeId` (the registry key), its type
+/// name (carried so spawn-path panics can name the type instead of printing an opaque
+/// `TypeId`), and the boxed value.
+pub(crate) struct BundlePart {
+    pub(crate) type_id: TypeId,
+    pub(crate) type_name: &'static str,
+    pub(crate) value: AnyComponent,
 }
 
 impl ComponentBundle {
@@ -54,9 +63,16 @@ impl ComponentBundle {
     }
 
     /// Adds `component` to the bundle.
+    ///
+    /// Adding the same component type twice keeps both entries; at spawn time the later
+    /// one overwrites the earlier (last-wins), so the entity ends up with a single value.
     #[must_use]
     pub fn with<C: Component>(mut self, component: C) -> Self {
-        self.parts.push((TypeId::of::<C>(), Box::new(component)));
+        self.parts.push(BundlePart {
+            type_id: TypeId::of::<C>(),
+            type_name: std::any::type_name::<C>(),
+            value: Box::new(component),
+        });
         self
     }
 }

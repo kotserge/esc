@@ -1,7 +1,7 @@
 # ECS Framework
 
 > Working title: the crate ships as `esc` (use `esc = ...` in `Cargo.toml`, `use esc::prelude::*;` in code). The name is provisional.
--- misspelled & won't fix, as I am used to it now
+> -- misspelled & won't fix, as I am used to it now
 
 ![Example - Traffic Simulation](assets/traffic-simulation.gif)
 

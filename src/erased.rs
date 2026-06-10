@@ -163,7 +163,9 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     ///
     /// # Panics
     /// Panics if any declared resource is absent (the message names the phase and the
-    /// missing type).
+    /// missing type). The panic fires **before any resource is removed** — every
+    /// declared type is validated first, so the world is untouched on unwind (a
+    /// partial take would drop the already-removed resources; idea-4 B3).
     fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send>;
 
     /// Runs the user's closure with `&World` and the `&mut R` references unpacked from
@@ -179,17 +181,34 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     /// The `TypeId`s of every resource the system declares `&mut` access to,
     /// in the order they appear in the system's signature.
     fn resource_type_ids(&self) -> &'static [TypeId];
+
+    /// The type names matching [`resource_type_ids`](Self::resource_type_ids),
+    /// index for index — so registration-time panics can name the colliding type.
+    /// Allocates; only called from the phase builder, never on the step path.
+    fn resource_type_names(&self) -> Vec<&'static str>;
+}
+
+/// Panics naming the phase and the missing resource type. Shared by the pre-take
+/// validation and the (now unreachable in practice) take itself.
+fn missing_resource_panic<R: Resource>(phase_name: &str) -> ! {
+    panic!(
+        "phase '{}' has a mutable system declaring &mut {} \
+         but no such resource is inserted on the world",
+        phase_name,
+        std::any::type_name::<R>(),
+    )
+}
+
+fn assert_resource_present<R: Resource>(world: &World, phase_name: &str) {
+    if !world.has_resource::<R>() {
+        missing_resource_panic::<R>(phase_name);
+    }
 }
 
 fn take_or_panic<R: Resource>(world: &mut World, phase_name: &str) -> R {
-    world.take_resource::<R>().unwrap_or_else(|| {
-        panic!(
-            "phase '{}' has a mutable system declaring &mut {} \
-             but no such resource is inserted on the world",
-            phase_name,
-            std::any::type_name::<R>(),
-        )
-    })
+    world
+        .take_resource::<R>()
+        .unwrap_or_else(|| missing_resource_panic::<R>(phase_name))
 }
 
 /// Generates an `ErasedMut`*N* wrapper plus its `ErasedMutSystem` and `IntoErasedMutSystem`
@@ -227,6 +246,9 @@ macro_rules! impl_erased_mut {
             F: Fn(&World, $(&mut $R),+) -> Proposals + Send + Sync + 'static,
         {
             fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
+                // Validate every declared type before removing any, so a missing
+                // resource panics with the world untouched (idea-4 B3).
+                $(assert_resource_present::<$R>(world, phase_name);)+
                 $(let $r = take_or_panic::<$R>(world, phase_name);)+
                 Box::new(($($r,)+))
             }
@@ -247,6 +269,10 @@ macro_rules! impl_erased_mut {
 
             fn resource_type_ids(&self) -> &'static [TypeId] {
                 Self::TYPE_IDS
+            }
+
+            fn resource_type_names(&self) -> Vec<&'static str> {
+                vec![$(std::any::type_name::<$R>()),+]
             }
         }
 

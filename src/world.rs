@@ -16,9 +16,13 @@ use std::collections::{HashMap, HashSet};
 ///
 /// Lifecycle: set by [`World::lock_resources`] at the start of a phase's step and
 /// cleared by [`World::unlock_resources`] before the step returns (including on unwind).
+///
+/// `type_ids` is a plain `Vec` probed linearly: a phase locks at most a handful of
+/// resources, and `assert_unlocked` runs on **every** `World::resource` read while the
+/// lock is held — a few `TypeId` compares beat a hash per read (idea-4 P7).
 pub(crate) struct LockedResources {
     pub(crate) phase_name: String,
-    pub(crate) type_ids: HashSet<TypeId>,
+    pub(crate) type_ids: Vec<TypeId>,
 }
 
 /// Owns every entity, the components attached to them, and the world's resources.
@@ -55,6 +59,47 @@ pub struct World {
     // tracked components an entity has is read straight off its signature
     // (`signature & tracked_mask`) — no separate per-entity index is kept.
     pub(crate) tracked_mask: u64,
+    // Persistent grouping scratch for the phase apply pass (idea-4 P2). Owned by the
+    // world because `Phase::step` takes `&self`; taken out with `mem::take` for the
+    // duration of the grouping loop and put back after.
+    pub(crate) scratch: GroupScratch,
+}
+
+/// Persistent scratch for the apply pass's slot-keyed change grouping (idea-4 P2).
+///
+/// `seen[slot] == epoch` marks `slot` as grouped within the current bucket, and
+/// `group_at[slot]` is then its group index. The epoch is bumped per bucket, so
+/// clearing between buckets (and between steps) is free; the vectors grow to the
+/// largest column ever touched and are reused — replacing a per-step
+/// O(largest column) allocate-and-zero that dominated sparse steps on big worlds.
+#[derive(Default)]
+pub(crate) struct GroupScratch {
+    pub(crate) seen: Vec<u32>,
+    pub(crate) group_at: Vec<u32>,
+    epoch: u32,
+}
+
+impl GroupScratch {
+    /// Grows the scratch to cover `len` slots. Newly added slots read as epoch `0`,
+    /// which [`next_epoch`](Self::next_epoch) never returns — they are simply unseen.
+    pub(crate) fn ensure(&mut self, len: usize) {
+        if self.seen.len() < len {
+            self.seen.resize(len, 0);
+            self.group_at.resize(len, 0);
+        }
+    }
+
+    /// Starts a new bucket epoch and returns it. On `u32` wrap-around the `seen`
+    /// stamps are zeroed once so stale entries from the previous cycle can never
+    /// collide with a reissued epoch.
+    pub(crate) fn next_epoch(&mut self) -> u32 {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.fill(0);
+            self.epoch = 1;
+        }
+        self.epoch
+    }
 }
 
 impl World {
@@ -179,11 +224,17 @@ impl World {
     }
 
     /// As [`require_component_id`](Self::require_component_id) but from a `TypeId`
-    /// (proposal-driven `Set` / `Remove` / `Spawn`, which don't name `C`).
-    pub(crate) fn require_component_id_for(&self, type_id: TypeId) -> ComponentId {
+    /// (proposal-driven `Set` / `Remove` / `Spawn`, which don't name `C`). The caller
+    /// supplies the type name carried on the proposal or bundle part, so the panic
+    /// names the actual type instead of printing an opaque `TypeId`.
+    pub(crate) fn require_component_id_named(
+        &self,
+        type_id: TypeId,
+        type_name: &'static str,
+    ) -> ComponentId {
         self.component_id(type_id).unwrap_or_else(|| {
             panic!(
-                "a proposal targets an unregistered component type {type_id:?}; \
+                "a proposal targets the unregistered component type `{type_name}`; \
                  register it on the world before driving the schedule"
             )
         })
@@ -221,6 +272,11 @@ impl World {
     ///
     /// Entity-level [`Self::spawned`] / [`Self::despawned`] events are always tracked and
     /// require no opt-in.
+    ///
+    /// Tracking is not free: every apply-pass write to a tracked type also inserts into
+    /// the tick's event sets (measured at roughly +40 % per `Set` in
+    /// `docs/idea/4-codebase-review/performance-drilldown.md`). Track only the types
+    /// whose lifecycle events something actually reads.
     ///
     /// # Panics
     /// Panics if `C` was not first registered via [`register`](Self::register) — you
@@ -305,10 +361,16 @@ impl World {
         self.resources.remove::<R>()
     }
 
-    pub(crate) fn lock_resources(&mut self, phase_name: &str, type_ids: &HashSet<TypeId>) {
+    /// Whether a resource of type `R` is present. Bypasses the phase lock check —
+    /// used by the pre-take validation, which runs while the lock is held.
+    pub(crate) fn has_resource<R: Resource>(&self) -> bool {
+        self.resources.get::<R>().is_some()
+    }
+
+    pub(crate) fn lock_resources(&mut self, phase_name: &str, type_ids: &[TypeId]) {
         self.locked = Some(LockedResources {
             phase_name: phase_name.to_string(),
-            type_ids: type_ids.clone(),
+            type_ids: type_ids.to_vec(),
         });
     }
 
@@ -333,8 +395,30 @@ impl World {
     /// Spawns a new entity carrying `bundle` and returns its id.
     pub fn spawn(&mut self, bundle: ComponentBundle) -> EntityId {
         let entity = self.allocate_id();
-        for (type_id, value) in bundle.parts {
-            self.raw_insert_component(type_id, entity, value);
+        for part in bundle.parts {
+            let id = self.require_component_id_named(part.type_id, part.type_name);
+            self.raw_insert_by_id(id, entity, part.value);
+        }
+        entity
+    }
+
+    /// Proposal-pipeline spawn: as [`spawn`](Self::spawn), but also records the
+    /// entity-level `spawned` event plus a per-type `added` event for every tracked
+    /// component in the bundle. Each part's [`ComponentId`] is resolved once and shared
+    /// by the insert and the event check, so no per-spawn `TypeId` collection is needed
+    /// (idea-4 P9). Direct `World::spawn` stays silent by design — events describe the
+    /// proposal pipeline's output only.
+    pub(crate) fn spawn_recorded(&mut self, bundle: ComponentBundle) -> EntityId {
+        let entity = self.allocate_id();
+        self.change_log.pending.spawned.insert(entity);
+        for part in bundle.parts {
+            let id = self.require_component_id_named(part.type_id, part.type_name);
+            self.raw_insert_by_id(id, entity, part.value);
+            if self.is_tracked(id) {
+                self.change_log.pending.per_component[id.index()]
+                    .added
+                    .insert(entity);
+            }
         }
         entity
     }
@@ -432,7 +516,19 @@ impl World {
     }
 
     /// Inserts `component` on `entity`, returning the previous value if one was present.
+    ///
+    /// # Panics
+    /// Panics if `C` was not registered via [`register`](Self::register), or if
+    /// `entity` is not live — a stale id whose index was recycled would otherwise
+    /// silently corrupt the new occupant's storage, so writing through a dead id is
+    /// a programming error, consistent with the unregistered-type panics.
     pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
+        assert!(
+            self.exists(entity),
+            "World::insert::<{name}> on a despawned or never-spawned entity {entity:?}; \
+             writes require a live entity id",
+            name = std::any::type_name::<C>(),
+        );
         let id = self.require_component_id::<C>();
         let previous = self.typed_column_mut::<C>(id).insert(entity, component);
         self.set_signature_bit(entity, id);
@@ -505,19 +601,6 @@ impl World {
         self.set_signature_bit(entity, id);
     }
 
-    /// `TypeId` entry point for [`spawn`](Self::spawn), whose bundle parts carry `TypeId`s.
-    /// Resolves the id (panicking on an unregistered type) then delegates to
-    /// [`raw_insert_by_id`](Self::raw_insert_by_id).
-    pub(crate) fn raw_insert_component(
-        &mut self,
-        type_id: TypeId,
-        entity: EntityId,
-        value: AnyComponent,
-    ) {
-        let id = self.require_component_id_for(type_id);
-        self.raw_insert_by_id(id, entity, value);
-    }
-
     /// Removes `entity` from the column with [`ComponentId`] `id`, clearing the signature
     /// bit. Returns whether a value was present.
     pub(crate) fn raw_remove_by_id(&mut self, id: ComponentId, entity: EntityId) -> bool {
@@ -551,6 +634,13 @@ impl World {
     /// [`ComponentId`]. `was_present` is the component's presence on `entity` *before* the
     /// apply mutation; `false` writes to `added`, `true` writes to `changed`. No-op for
     /// untracked types.
+    ///
+    /// `added` and `changed` are kept disjoint over the whole tick window, not just one
+    /// phase: an entity that gained the component in an earlier phase of this tick and is
+    /// set again in a later phase stays *added* ("born this tick and then modified" is
+    /// still just added for the tick's readers), and one that was changed, removed, and
+    /// re-set within the tick stays *changed*. `removed` may overlap either set — a
+    /// transient loss within the tick stays visible to `removed` readers.
     pub(crate) fn record_set_event_by_id(
         &mut self,
         id: ComponentId,
@@ -562,8 +652,10 @@ impl World {
         }
         let events = &mut self.change_log.pending.per_component[id.index()];
         if was_present {
-            events.changed.insert(entity);
-        } else {
+            if !events.added.contains(&entity) {
+                events.changed.insert(entity);
+            }
+        } else if !events.changed.contains(&entity) {
             events.added.insert(entity);
         }
     }
@@ -578,22 +670,6 @@ impl World {
         self.change_log.pending.per_component[id.index()]
             .removed
             .insert(entity);
-    }
-
-    /// Records the lifecycle events for a proposal-driven spawn — entity-level `spawned`
-    /// plus per-tracked-type `added` for every component in the bundle's `type_ids`.
-    /// Caller captures the TypeIds before the bundle is consumed by [`Self::spawn`].
-    pub(crate) fn record_spawn_events(&mut self, entity: EntityId, type_ids: &[TypeId]) {
-        self.change_log.pending.spawned.insert(entity);
-        for type_id in type_ids {
-            if let Some(id) = self.component_id(*type_id)
-                && self.is_tracked(id)
-            {
-                self.change_log.pending.per_component[id.index()]
-                    .added
-                    .insert(entity);
-            }
-        }
     }
 
     fn allocate_id(&mut self) -> EntityId {

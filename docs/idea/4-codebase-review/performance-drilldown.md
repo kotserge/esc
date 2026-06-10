@@ -4,6 +4,11 @@ Companion to `description.md` §3. Every cost claimed there from code reading is
 measured here; four additional paths the bench suite never covered were probed for
 new hotspots (D1–D4), yielding three new findings and one cleared suspect.
 
+> **Post-fix note (2026-06-10, same day):** P1, P2, P7 (D1), and P9 (D3) have since
+> been fixed; see [`fixes.md`](fixes.md) for the after numbers (P1 and P2 are now flat
+> in N; the lock penalty and spawn alloc are gone). The tables below are the *before*
+> record.
+
 ## Method and artifacts
 
 `perf` / `dhat` are unavailable in the dev sandbox, so the harness follows the

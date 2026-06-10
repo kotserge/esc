@@ -9,8 +9,9 @@ map-of-maps: single-component scan **−86 %** (~12 ns/entity), two-component sc
 **−23…−46 %**, `conway` **−38 %** — with **no public API change**, the
 "any `Any + Send + Sync` is a component" ergonomics intact, and `rayon` the only
 production dependency (the provisional D1 `mimalloc` bench knob has been dropped now
-that it has served its measurement purpose; see the D1 Status below). **Not yet
-merged to `main`** — held pending review (the branch's standing posture). The gated
+that it has served its measurement purpose; see the D1 Status below). **Merged to
+`main`** (status line updated 2026-06-10; the original held-pending-review posture
+is obsolete). The gated
 D4 follow-ons (`Changes<C>` inline, single-`Set` fast path) were deliberately not
 pursued; the per-`Set` proposal/reducer boxes are the documented dep-free floor.
 Rung-by-rung detail below.
@@ -277,9 +278,11 @@ regardless of the N/M split** — cache misses on the O(`T`) per-step
 `by_component: HashMap<(TypeId, EntityId), …>`, not allocation. The highest-leverage
 fix (dep-free, API-preserving) is to **drop the global map and route writes through
 the per-type columns' sparse index** (array lookups, no hash); arena boxing,
-typed command buffers, and parallel-apply are the further rungs. Shelved until a
-consumer writes at `10⁴–10⁶` entities × several components per tick; the composition
-benches + harness are its before/after gate. See `d5-write-pipeline-at-scale/`.
+typed command buffers, and parallel-apply are the further rungs. **Worked since
+(2026-06-10 note):** `docs/migration/2-write-pipeline-bucketing/` shipped exactly this
+fix — the `by_component` map is gone, replaced by `ComponentId` bucketing through the
+columns' sparse index; this section is kept as the original attribution record. See
+`d5-write-pipeline-at-scale/` and the migration's `results.md`.
 
 ## Open design questions (cross-cutting)
 

@@ -20,6 +20,7 @@ impl Proposal {
         Proposal(ProposalKind::Set {
             entity,
             type_id: TypeId::of::<C>(),
+            type_name: std::any::type_name::<C>(),
             value: Box::new(component),
         })
     }
@@ -28,6 +29,7 @@ impl Proposal {
         Proposal(ProposalKind::Remove {
             entity,
             type_id: TypeId::of::<C>(),
+            type_name: std::any::type_name::<C>(),
         })
     }
     /// Proposes despawning `entity` and all of its components.
@@ -134,16 +136,20 @@ impl FromIterator<Proposal> for Proposals {
     }
 }
 
-/// The interpreted body of a [`Proposal`]; matched only by the [`Schedule`](crate::Schedule).
+/// The interpreted body of a [`Proposal`]; matched only by [`Phase::step`](crate::Phase::step).
+/// `Set` / `Remove` carry the component's type name alongside its `TypeId` so step-time
+/// panics can name the type (a `&'static str`, zero cost to carry).
 pub(crate) enum ProposalKind {
     Set {
         entity: EntityId,
         type_id: TypeId,
+        type_name: &'static str,
         value: AnyComponent,
     },
     Remove {
         entity: EntityId,
         type_id: TypeId,
+        type_name: &'static str,
     },
     Spawn {
         bundle: ComponentBundle,

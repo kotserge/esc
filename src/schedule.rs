@@ -33,6 +33,11 @@ impl Schedule {
 
     /// Appends a phase. Phases run in registration order; the framework will not
     /// reorder them.
+    ///
+    /// Phase names are not required to be unique — two phases may share one. Name
+    /// lookups on the resulting report ([`StepReport::phase`](crate::StepReport::phase))
+    /// return the **first** phase with the given name; give phases distinct names if
+    /// per-phase telemetry must be distinguishable.
     #[must_use]
     pub fn with_phase(mut self, phase: Phase) -> Self {
         self.phases.push(phase);
