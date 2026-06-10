@@ -1,5 +1,7 @@
 //! Attribution harness for the performance findings in `docs/idea/4-codebase-review/`
-//! (P1–P6). Not a benchmark — a dep-free diagnostic in the same mould as
+//! (P1–P6 plus the discovery probes D1–D7; see `fixes.md` there for which costs have
+//! since been fixed — sections measuring fixed paths now report the *after* numbers).
+//! Not a benchmark — a dep-free diagnostic in the same mould as
 //! `write_path_attribution.rs`: a counting global allocator measures allocations per
 //! operation and `Instant` gives wall-clock, so each finding's claimed cost is
 //! measured rather than asserted from code reading.
@@ -435,6 +437,122 @@ fn d4_contention() {
     }
 }
 
+/// A distinct component type per `N`, for worlds with many registered types.
+#[derive(Clone, Copy)]
+struct Slot<const N: usize>(#[allow(dead_code)] i64);
+
+/// Registers (and optionally tracks) `Slot<0..16>` × 4 = 61 extra types on `world`.
+macro_rules! register_slots {
+    ($w:expr, $track:expr, $($n:literal),+) => {
+        $(
+            $w.register::<Slot<$n>>();
+            if $track { $w.track::<Slot<$n>>(); }
+        )+
+    };
+}
+
+fn world_with_61_extra_types(track: bool) -> World {
+    let mut world = World::new()
+        .with_component::<C0>()
+        .with_component::<C1>()
+        .with_component::<Ev>();
+    register_slots!(
+        world, track, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+        22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+        45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60
+    );
+    world
+}
+
+/// D5 — `TypeId → ComponentId` resolution per call (`World::get` of a non-candidate
+/// type) at minimal vs maximal registered-type count. The registry probe is paid per
+/// entity per non-candidate access in every multi-component scan (P4's hash share).
+fn d5_registry_resolution() {
+    println!("\n[D5] registry resolution: World::get::<C1> per call vs registered types");
+    for (label, mut world) in [
+        ("3 types ", populate(0, false).0),
+        ("64 types", world_with_61_extra_types(false)),
+    ] {
+        let e = world.spawn(ComponentBundle::new().with(C0(1)).with(C1(2)));
+        const CALLS: u64 = 1_000_000;
+        let ns = timed(5, || {
+            let mut sum = 0i64;
+            for _ in 0..CALLS {
+                sum += black_box(world.get::<C1>(black_box(e)).unwrap().0);
+            }
+            sum as u64
+        });
+        println!("  {label}  {:>6.1} ns/get", ns as f64 / CALLS as f64);
+    }
+}
+
+/// D6 — the tick boundary: `World::flush_events` per call. Swaps the buffers and
+/// clears 3 HashSets per registered component (plus spawn/despawn sets) — probed at
+/// max type count, untracked vs tracked, and after a 100k-event spike (whose
+/// HashSet capacity lingers in the buffers).
+fn d6_flush_overhead() {
+    println!("\n[D6] flush_events per call (the per-tick boundary)");
+    for (label, track) in [
+        ("64 types, untracked", false),
+        ("64 types, tracked  ", true),
+    ] {
+        let mut world = world_with_61_extra_types(track);
+        world.flush_events();
+        let ns = timed(20, || {
+            for _ in 0..1_000 {
+                world.flush_events();
+            }
+            0
+        });
+        println!("  {label}      {:>8.1} ns/flush", ns as f64 / 1_000.0);
+    }
+
+    // Spike residue: one tick with 100k added events, then idle ticks forever after.
+    let mut world = World::new().with_component::<C0>();
+    world.track::<C0>();
+    let mut ids = Vec::new();
+    for i in 0..100_000 {
+        ids.push(world.spawn(ComponentBundle::new()));
+        let _ = i;
+    }
+    let setter =
+        move |_w: &World| -> Proposals { ids.iter().map(|&e| Proposal::set(e, C0(1))).collect() };
+    let schedule = Schedule::new().with_phase(
+        Phase::new("spike")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(setter),
+    );
+    schedule.step(&mut world); // 100k added events into pending
+    world.flush_events(); // publish the spike
+    world.flush_events(); // clear it; capacity is now resident
+    let ns = timed(20, || {
+        for _ in 0..1_000 {
+            world.flush_events();
+        }
+        0
+    });
+    println!(
+        "  after a 100k-event spike  {:>8.1} ns/flush (steady state, no events)",
+        ns as f64 / 1_000.0
+    );
+}
+
+/// D7 — `World::exists` per call: the liveness probe is a `HashSet<EntityId>` hash,
+/// paid on every add-path proposal, every event-sourced query candidate, and every
+/// proposal-driven despawn (P3's write-path share).
+fn d7_liveness_probe() {
+    println!("\n[D7] World::exists per call (N=1M live)");
+    let (world, ids) = populate(1_000_000, false);
+    let ns = timed(3, || {
+        let mut live = 0u64;
+        for &e in &ids {
+            live += world.exists(black_box(e)) as u64;
+        }
+        live
+    });
+    println!("  {:>6.1} ns/exists", ns as f64 / ids.len() as f64);
+}
+
 fn main() {
     p1_event_scan();
     p2_scratch_per_step();
@@ -445,4 +563,7 @@ fn main() {
     d2_tracking_per_set();
     d3_spawn_proposals();
     d4_contention();
+    d5_registry_resolution();
+    d6_flush_overhead();
+    d7_liveness_probe();
 }

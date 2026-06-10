@@ -63,3 +63,37 @@ warnings denied, full test suite.
 Criterion guards agree: `sparse_phase_step` −99.1 % at N=100k (now ~71–77 ns at every
 N), `event_query_scan/bare` −99.97 % at N=100k (now ~490–500 ns at every N);
 `event_query_scan/narrowed` unchanged (control).
+
+## Round 2 (same day): discovery probes D5–D7 and the P3/P4 follow-through
+
+Three further paths the suite had never measured were probed (harness sections D5–D7
+in `examples/perf_drilldown.rs`), yielding one cleared suspect and two implemented
+fixes:
+
+- **D5 — registry resolution** (the `TypeId → ComponentId` probe behind P4/P5):
+  measured at ~15.4 ns/get via the `HashMap`, flat in type count. **Fixed:** the
+  registry is now a `Vec` sorted by `TypeId`, binary-searched (`TypeId: Ord`, ≤ 64
+  entries). After: **8.0 ns/get at 3 types** (the typical case), 16.6 ns at the
+  64-type worst case (parity with the old hash). Non-candidate `EntityView::get`
+  (P4) drops 24–26 → **14.6 ns/access**; the remaining cost is the sparse probe +
+  downcast, which only the deferred typed-query surface can remove.
+- **D7 — `exists()` liveness probe**: measured at **37.5 ns/call** at N=1M (SipHash +
+  large-set probe), paid per add-path proposal, per event-sourced query candidate,
+  per proposed despawn. **Fixed (= the P3 fix):** liveness is an `alive: Vec<bool>`
+  + generation match — two array reads. After: **0.9 ns/call**. The
+  `entities: HashSet` is gone entirely: spawn loses its hash insert (D3 spawns
+  129.5 → 95.2 ns), despawn its hash remove, and the no-filter query scan drops
+  12.8 → **6.5 ns/entity** at 1M (parity with a dense column walk) — and **entity
+  iteration is now deterministic** (ascending index order, run-to-run reproducible).
+- **D6 — `flush_events` tick boundary: cleared.** 50 ns/flush with 64 registered
+  types (tracked or not), and the post-spike residual capacity is free
+  (~5 ns/flush after a 100k-event tick — `HashSet::clear` early-outs on empty).
+  Recorded so the per-tick clear loop isn't re-suspected.
+
+New criterion guards: `benches/registry_lookup.rs` (few vs max types; max must stay
+≥ parity with the old hash) and `benches/entity_liveness.rs` (`exists` + scan-all).
+
+Still open after round 2, in leverage order: **P4 residual** (~6 ns/access of sparse
+probe + downcast — needs the typed query surface, feature-sized), **P8** (tracked-set
+insert on the write path, +~28 ns/set — needs a cheaper event-set representation),
+**P6** (per-step lock/instrumentation allocs, measured negligible).

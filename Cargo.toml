@@ -60,3 +60,11 @@ harness = false
 [[bench]]
 name = "sparse_phase_step"
 harness = false
+
+[[bench]]
+name = "registry_lookup"
+harness = false
+
+[[bench]]
+name = "entity_liveness"
+harness = false

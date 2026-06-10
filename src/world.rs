@@ -10,7 +10,6 @@ use crate::{
     resource::{Resource, Resources},
 };
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, HashSet};
 
 /// Tracks the resources mutably borrowed by the currently executing phase.
 ///
@@ -34,16 +33,22 @@ pub struct World {
     resources: Resources,
     // Generational entity-id allocation: `generations[i]` is the current generation
     // for index `i`; `free_indices` holds indices freed by despawn, available for
-    // reuse. Liveness itself stays in `entities`.
+    // reuse; `alive[i]` is whether index `i` currently hosts a live entity. An id is
+    // live iff its index is alive *and* its generation matches `generations[i]` —
+    // two array reads, no hashing (idea-4 P3; replaced the former
+    // `entities: HashSet<EntityId>`). `alive.len() == generations.len()` always.
     generations: Vec<u32>,
     free_indices: Vec<u32>,
-    entities: HashSet<EntityId>,
+    alive: Vec<bool>,
     // Component registration (feature 10): `registry` maps a component `TypeId` to
     // its dense `ComponentId`; `columns` is indexed by that id (array, no hash).
+    // The registry is a `Vec` sorted by `TypeId` and binary-searched: at ≤ 64 entries
+    // that is a handful of `u128` compares per resolution, measurably cheaper than a
+    // SipHash `HashMap` probe on the per-entity access paths (idea-4 P4/D5).
     // Columns are created at `register::<C>()` and are permanent for the world's
     // life — the apply path never mints one, so a write to an unregistered type
     // panics rather than silently creating a column.
-    pub(crate) registry: HashMap<TypeId, ComponentId>,
+    registry: Vec<(TypeId, ComponentId)>,
     pub(crate) columns: Vec<Box<dyn ErasedColumn>>,
     // Per-entity component signature: `signatures[entity.index()]` is a `u64` bitmask
     // with bit `id` set iff the entity has the component with that `ComponentId`.
@@ -151,7 +156,7 @@ impl World {
     /// ```
     pub fn register<C: Component>(&mut self) -> &mut Self {
         let type_id = TypeId::of::<C>();
-        if !self.registry.contains_key(&type_id) {
+        if let Err(slot) = self.registry.binary_search_by_key(&type_id, |&(t, _)| t) {
             let next = self.columns.len();
             assert!(
                 next < MAX_COMPONENTS,
@@ -159,7 +164,7 @@ impl World {
                  (the query signature is a {MAX_COMPONENTS}-bit mask)"
             );
             let id = ComponentId(next as u16);
-            self.registry.insert(type_id, id);
+            self.registry.insert(slot, (type_id, id));
             self.columns.push(Box::<TypedColumn<C>>::default());
             self.change_log.register_component();
         }
@@ -174,8 +179,13 @@ impl World {
     }
 
     /// The [`ComponentId`] for `type_id`, or `None` if the type is not registered.
+    /// Binary search over the sorted registry — the hot resolution on every typed
+    /// access path that names `C` (see the `registry` field note).
     pub(crate) fn component_id(&self, type_id: TypeId) -> Option<ComponentId> {
-        self.registry.get(&type_id).copied()
+        self.registry
+            .binary_search_by_key(&type_id, |&(t, _)| t)
+            .ok()
+            .map(|slot| self.registry[slot].1)
     }
 
     /// `entity`'s component signature — a `u64` bitmask with bit `id` set iff the
@@ -431,9 +441,10 @@ impl World {
     /// stale id, or a second despawn — is a no-op (and must be, so the index is not
     /// freed twice).
     pub fn despawn(&mut self, entity: EntityId) {
-        if !self.entities.remove(&entity) {
+        if !self.exists(entity) {
             return;
         }
+        self.alive[entity.index() as usize] = false;
         // Columns are permanent (created at `register`), so the entity is removed from
         // each but no column is dropped.
         for column in &mut self.columns {
@@ -451,14 +462,24 @@ impl World {
         self.free_indices.push(entity.index());
     }
 
-    /// Whether `entity` exists in the world.
+    /// Whether `entity` exists in the world. Two array reads: the index must be
+    /// alive and the id's generation must match the index's current generation
+    /// (a stale id whose index was recycled fails the second check).
     pub fn exists(&self, entity: EntityId) -> bool {
-        self.entities.contains(&entity)
+        let i = entity.index() as usize;
+        self.alive.get(i).copied().unwrap_or(false) && self.generations[i] == entity.generation()
     }
 
-    /// Iterates the ids of all live entities.
+    /// Iterates the ids of all live entities, in ascending index order.
+    ///
+    /// The order is deterministic: spawn the same sequence and you iterate the same
+    /// sequence, run to run (it derives from the index table, not a hash).
     pub fn entities(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.entities.iter().copied()
+        self.alive
+            .iter()
+            .enumerate()
+            .filter(|&(_, &alive)| alive)
+            .map(|(i, _)| EntityId::new(i as u32, self.generations[i]))
     }
 
     /// Iterates the ids of entities that lost component `C` in the previous tick —
@@ -678,12 +699,12 @@ impl World {
             None => {
                 let index = self.generations.len() as u32;
                 self.generations.push(0);
+                self.alive.push(false); // marked live below; lengths stay in lockstep
                 (index, 0)
             }
         };
-        let entity = EntityId::new(index, generation);
-        self.entities.insert(entity);
-        entity
+        self.alive[index as usize] = true;
+        EntityId::new(index, generation)
     }
 }
 

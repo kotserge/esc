@@ -78,3 +78,5 @@ build. It's a manual pre-commit step for changes likely to affect performance.
 | `component_scan`               | Query-scan + component read at N=1k/10k/100k (single & two columns). Iteration/locality baseline for idea 3. |
 | `event_query_scan`             | `added::<C>()` query with K=16 events vs live-entity count N. Guard for idea-4 P1 (event-driven candidates). |
 | `sparse_phase_step`            | No-op / single-`Set` step on an N-entity world. Guard for idea-4 P2 (per-step O(max column) scratch).        |
+| `registry_lookup`              | Non-candidate `EntityView::get` per access at 4 vs 64 registered types. Guard for idea-4 P4/D5 (sorted-Vec registry). |
+| `entity_liveness`              | `exists()` probe + no-filter query scan at N. Guard for idea-4 P3/D7 (alive-bitvec liveness).                |
