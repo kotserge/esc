@@ -76,3 +76,5 @@ build. It's a manual pre-commit step for changes likely to affect performance.
 | `proposal_allocation_density`  | Per-proposal cost across component sizes. Tests boxing-dominates hypothesis.   |
 | `tracked_membership_churn`     | Direct insert/remove churn cost with vs without tracking. Feature 8 index.     |
 | `component_scan`               | Query-scan + component read at N=1k/10k/100k (single & two columns). Iteration/locality baseline for idea 3. |
+| `event_query_scan`             | `added::<C>()` query with K=16 events vs live-entity count N. Guard for idea-4 P1 (event-driven candidates). |
+| `sparse_phase_step`            | No-op / single-`Set` step on an N-entity world. Guard for idea-4 P2 (per-step O(max column) scratch).        |

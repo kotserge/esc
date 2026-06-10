@@ -52,3 +52,11 @@ harness = false
 [[bench]]
 name = "composition_step"
 harness = false
+
+[[bench]]
+name = "event_query_scan"
+harness = false
+
+[[bench]]
+name = "sparse_phase_step"
+harness = false

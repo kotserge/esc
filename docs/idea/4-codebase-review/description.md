@@ -153,6 +153,12 @@ matching the spirit of "unregistered ⇒ programming error".
 
 ## 3. Performance
 
+> **Measured (2026-06-10):** every finding in this section has been quantified with a
+> dep-free attribution harness (`examples/perf_drilldown.rs`), and two criterion
+> guards were added (`benches/event_query_scan.rs`, `benches/sparse_phase_step.rs`).
+> Full tables, three additional findings (P7–P9), and one cleared suspect are in
+> [`performance-drilldown.md`](performance-drilldown.md); headline numbers inline below.
+
 ### P1 — Event-filtered queries scan the wrong candidate set
 
 Candidate selection (`query.rs:159-177`) only considers `with` columns (or all live
@@ -163,16 +169,25 @@ usually a handful of ids. Candidate selection should pick the smallest of
 {`with` columns, event-filter sets}; for typical "react to what changed" systems this
 turns O(N) into O(events).
 
+**Measured:** with K=16 events, the bare `added` query costs 146 µs at N=10k and
+**18.8 ms at N=1M** (linear, ~15–19 ns/entity); the column-narrowed equivalent is a
+flat ~360–660 ns — a ~28,000× gap at 1M. Guard: `benches/event_query_scan.rs`.
+
 ### P2 — Per-step scratch is allocated and zeroed at O(largest column)
 
 `Phase::step` allocates `seen` and `group_at` as `vec![0u32; max_column]` on **every
-step** that has any `Set`/`Remove` (`phase.rs:381-385`). The epoch trick makes
-*clearing between buckets* O(touched), but the initial allocation+zero is O(max column
-len) regardless of proposal count — at 10⁵–10⁶ entities that's two multi-MB zeroed
-allocations per phase per tick even for a single proposal. Residual on top of
-migration/2 (which removed the `by_component` map). Fix needs a home for persistent
-scratch — `step` takes `&self`, so the world (or a `pub(crate)` scratch on `World`) is
-the natural owner; the epoch stamp already makes reuse correct across steps.
+step with at least one system entry — even a step that collects zero proposals**
+(`phase.rs:381-385`; the original code-reading claim of "any `Set`/`Remove`" was too
+generous — measurement showed the no-proposal step pays it too). The epoch trick makes
+*clearing between buckets* O(touched), but the allocation+zero is O(max column len)
+regardless of proposal count. Residual on top of migration/2 (which removed the
+`by_component` map). Fix needs a home for persistent scratch — `step` takes `&self`,
+so the world (or a `pub(crate)` scratch on `World`) is the natural owner; the epoch
+stamp already makes reuse correct across steps.
+
+**Measured:** a one-system **no-op** phase costs 0.75 µs / 80 KB per step at N=10k and
+**99.8 µs / 8 MB per step at N=1M** — `bytes ≈ 2 × 4 B × N` exactly, scratch is the
+whole cost. Guard: `benches/sparse_phase_step.rs`.
 
 ### P3 — `entities: HashSet<EntityId>` does work the generations table almost already does
 
@@ -193,6 +208,9 @@ access** (`world.rs:460-465`). This is the remaining hash in the two-component s
 (at `with::<C>()` time, where the id is already computed and then dropped) would remove
 it without touching storage.
 
+**Measured:** 7.1 ns/access on the candidate dense path vs 23.7–24.1 ns/access for the
+non-candidate type (3.4×), flat in N.
+
 ### P5 — `EntityView::contains` ignores both the hint and the signature
 
 `contains` (`query.rs:340-342`) does registry hash + sparse probe; the entity's
@@ -205,7 +223,41 @@ caching as P4 covers it.
 step of every mut phase (`world.rs:308-313`); the instrumented `Schedule::step`
 allocates a `String` per phase per step (`schedule.rs:118`). Both are
 small-but-every-tick; `Arc<str>` names and a borrowed or `Arc`'d lock set would zero
-them. Only worth bundling with other work.
+them. Only worth bundling with other work. **Measured:** read-only phase 52 ns /
+1 alloc per step; mut phase 114 ns / 5 allocs — negligible, confirmed minor.
+
+### P7 — The phase resource lock doubles `resource()` reads for every other system
+
+(Found by the drill-down, not the original read.) While any mut system's lock is
+active, `assert_unlocked` (`world.rs:319-331`) probes the locked-type `HashSet` on
+**every** `World::resource` call by every system in the phase — including readers of
+*unrelated* resources. **Measured:** 10.3 ns/read unlocked → 19.7 ns/read inside a
+mut phase. A per-entity resource read in a mut phase pays 2×. Fix shape: store the
+common 1-resource lock as an inline `TypeId` compare instead of a `HashSet` probe.
+
+### P8 — Lifecycle tracking adds ~40% to the write path
+
+**Measured:** 100k `Set`s/step on one component: 67.7 ns/set untracked → 94.8 ns/set
+tracked (allocs flat at 1.00/set) — the per-event `HashSet<EntityId>` insert in the
+apply pass (`world.rs:554-569`). Not a bug; worth documenting as consumer guidance
+("track only what you read") and, if it ever matters, a cheaper event-set
+representation (Vec + dedup-on-publish, or per-column epoch stamps).
+
+### P9 — Any tracked type costs +1 allocation on every spawn proposal
+
+The apply pass collects each spawn bundle's `TypeId`s into a fresh `Vec` whenever
+`tracked_mask != 0` (`phase.rs:492-498`) — even when none of the bundle's types is
+tracked. **Measured:** 10k spawns/step of an untracked-only bundle: 131.7 ns / 2.00
+allocs per spawn with nothing tracked → 161.8 ns / 3.00 allocs with one unrelated
+type tracked. Fix shape: test the bundle's parts against `tracked_mask` before
+collecting (or pass the parts slice through without a collect).
+
+### Cleared suspect — reduce-group contention
+
+16 systems writing the same 1k `(component, entity)` pairs (the `ErasedChanges`
+spill path) costs **less** per set than the uncontended baseline (50.0 vs 73.9
+ns/set; spill adds 0.25 allocs/set) — grouping amortizes. Recorded so the suspect
+isn't re-chased.
 
 ---
 
@@ -250,6 +302,15 @@ first match (`report.rs:148-150`), silently hiding the second's report (and the
 resource-lock panic message becomes ambiguous). Either reject duplicates in
 `Schedule::with_phase` or document first-wins.
 
+### Q6 — The clippy gate is broken on unmodified `main` by toolchain drift
+
+(Found while running the gates for the drill-down, not by code reading.)
+`cargo clippy --all-targets -- -D warnings` fails on clean `main`: clippy 1.95's
+`doc_lazy_continuation` fires on `README.md` line 4 (the "misspelled & won't fix"
+quote continuation), which `lib.rs` includes via `#![doc = include_str!]`. One-line
+fix (add the `>` marker, escape it, or a crate-root `allow`); until then the
+documented gate needs `-A clippy::doc_lazy_continuation` to be usable.
+
 ---
 
 ## 5. API / DX observations
@@ -291,6 +352,9 @@ convert directly into regression tests when each bug is fixed.
    they're done in one pass, since it shrinks every diff.
 3. Decision needed from the user (research-stage material, not code): L1 — which
    ordering contract is the real one.
-4. `feature/`-sized perf: P1 (event-driven candidates) and P3/P4 (liveness table,
-   typed id caching) when a consumer is query-bound; P2 belongs with the next
-   write-pipeline pass.
+4. `feature/`-sized perf, now ranked by measurement (see
+   [`performance-drilldown.md`](performance-drilldown.md)): **P1** (ms-scale per
+   event query; query-internal candidate selection) and **P2** (µs+MB per phase-step
+   on big worlds for zero work; persistent scratch) are the two with their own
+   criterion guards already in place; then P4 (typed id caching), then the bounded
+   per-op costs P7–P9; P3/P6 only bundled with related work.
