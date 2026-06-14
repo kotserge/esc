@@ -7,14 +7,12 @@
 
 ## Overview
 
-In a traditional ECS, a system both reads and writes the world directly; later systems observe the mutations of earlier ones, and the framework's job is to arbitrate that ordering. Here, the framing is different: **a tick is a discrete transformation, and systems describe state changes against the current state rather than performing them**. Every system in a phase observes the same starting world; nothing mutates until every system has finished proposing. The schedule's job is to:
+In a traditional ECS, a system both reads and writes the world directly; later systems observe the mutations of earlier ones, and the framework's job is to arbitrate that ordering. Here, the core is different: **a tick is a discrete transformation, and systems describe state changes against the current state rather than performing them**. Every system in a phase observes the same starting world; nothing mutates until every system has finished proposing. The schedule's job is to:
 
 1. Run every system against the current world.
 2. Bucket all proposed `Set` / `Remove` changes by `(component type, entity)`.
 3. Hand each bucket to its registered reducer; the reducer decides the next value for that pair.
 4. Apply the resulting mutations — despawn first, then component reductions, then spawn — in a single serial pass.
-
-The consequence: two systems both proposing a change to the same component on the same entity is a **normal case**, not a conflict. The reducer is the single point that decides how their contributions combine — sum, max, last-write-wins, custom logic. Order between systems and between their proposals is not a contract; reducers must be commutative.
 
 ![World Transition](assets/world-transition.png)
 
