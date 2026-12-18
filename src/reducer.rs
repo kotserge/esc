@@ -1,4 +1,9 @@
 //! Reducers - collapse every proposed change to a component into its next value.
+//!
+//! A `Reducer<C>` maps the current value and one step's `Changes<C>` for an entity to the
+//! next value, `None` meaning absent. Any matching fn or closure is a reducer; the only
+//! built-in fallback is `DefaultStrategy` on the phase. Changes arrive in no guaranteed
+//! order, so a reducer must be order-independent.
 
 use crate::component::{Changes, Component};
 

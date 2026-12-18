@@ -1,4 +1,8 @@
 //! Components - the typed data attached to entities.
+//!
+//! Any `Any + Send + Sync` type is a `Component`, but must be registered on a world before
+//! use. `ComponentBundle` is the spawn input, `ComponentChange` / `Changes` the reducer
+//! input, and the crate-private `ComponentId` the dense per-world type index.
 
 use crate::erased::AnyComponent;
 use std::any::{Any, TypeId};

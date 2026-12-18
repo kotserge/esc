@@ -1,4 +1,8 @@
 //! The schedule - an ordered list of [`Phase`]s, each a full step cycle.
+//!
+//! `Schedule::step` calls `World::flush_events` (the tick boundary), then runs the phases
+//! in registration order. `instrumented` and `with_metric` opt into the timing and
+//! metrics of `StepReport` (`report.rs`); otherwise the report is empty.
 
 use crate::report::{ErasedMetric, MetricFn, StepReport};
 use crate::{phase::Phase, world::World};

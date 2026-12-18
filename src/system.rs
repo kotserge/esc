@@ -1,4 +1,9 @@
 //! Systems - read-only logic that inspects the world and proposes changes.
+//!
+//! Any `Fn(&World) -> Proposals + Send + Sync` is a `System`. `SystemExt::when` gates a
+//! system on a predicate; the gated `Conditional` is itself a system, so gates nest.
+//! Systems that need `&mut R` resources register through `Phase::with_mut_system`
+//! (`erased.rs`).
 
 use crate::{proposal::Proposals, world::World};
 

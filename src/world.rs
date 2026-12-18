@@ -1,4 +1,11 @@
 //! The world - stores entities, their components, and world-level resources.
+//!
+//! Entities are generational `EntityId`s whose indices are recycled on despawn.
+//! Component types are registered up front (at most `MAX_COMPONENTS`), each with a dense
+//! column (`column.rs`); every entity carries a `u64` signature of the types it holds,
+//! which `Query` matches against. Resources are type-keyed singletons; while a phase runs
+//! mut systems, their declared resources are taken out and locked. Lifecycle tracking is
+//! opt-in per type (`World::track`) and records into the change log (`changelog.rs`).
 
 use crate::{
     changelog::{ChangeLog, PendingEvents},

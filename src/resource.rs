@@ -1,4 +1,7 @@
-//! Resources - type-keyed singletons stored on the world, read-only during a step.
+//! Resources - type-keyed singletons stored on the world.
+//!
+//! Systems read them through `World::resource`; a mut system on a phase gets `&mut R`
+//! for the declared types during that phase's step, and other reads of them panic.
 
 use crate::erased::AnyResource;
 use std::any::{Any, TypeId};

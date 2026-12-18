@@ -1,4 +1,9 @@
 //! Querying the world for entities that match a set of component filters.
+//!
+//! `with` / `without` fold into masks tested against each entity's signature; the
+//! lifecycle filters `added` / `changed` read the previous tick and their `pending()`
+//! siblings the current one, on tracked types only. Iteration walks the smallest
+//! candidate set (a `with` column or an event set) and yields one `EntityView` per match.
 
 use crate::{
     column::ErasedColumn,

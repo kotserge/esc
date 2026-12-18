@@ -1,4 +1,8 @@
 //! Proposals - the only output a system produces.
+//!
+//! A `Proposal` is built only through `set` / `remove` / `spawn` / `despawn`; its kind
+//! stays closed and only `Phase::step` matches it. `Proposals` is an unordered bag: no
+//! indexing, sorting or `Deref`.
 
 use crate::{
     component::{Component, ComponentBundle},
