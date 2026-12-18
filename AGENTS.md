@@ -16,7 +16,7 @@ A tick runs the phases of a `Schedule` in order; each `Phase::step` is one cycle
 4. **Apply**: despawns, then reductions, then spawns, in one serial pass.
 
 `Phase::parallel()` runs the systems and `Phase::parallel_reduce()` the reduction groups on rayon's pool; both are off by default and compose.
-`tests/it-conway-game-of-life.rs` is the canonical usage example; read it before changing systems, proposals or scheduling.
+`tests/conway-game-of-life.rs` is the canonical usage example; read it before changing systems, proposals or scheduling.
 
 Each module's `//!` doc states its contract; this list only places them:
 
@@ -35,7 +35,7 @@ The public API is the crate root, which re-exports exactly `esc::prelude`; modul
 ## Commands
 
 - Full gate, before proposing a commit: `just check` (rustfmt, clippy and rustdoc, warnings denied) and `just test`
-- Single test: `cargo test --test it-conway-game-of-life blinker_oscillates_with_period_two`
+- Single test: `cargo test --test conway-game-of-life blinker_oscillates_with_period_two`
 - Format: `cargo fmt`
 
 Never relax a check to make it pass; an `#[allow(...)]` carries its reason in a comment on the line above.

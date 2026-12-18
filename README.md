@@ -42,7 +42,7 @@ just test           # unit, integration and doc tests
 cargo doc --open    # the guide: concepts, a worked example and every feature, with the API
 ```
 
-`tests/it-conway-game-of-life.rs` is a complete example: Conway's Game of Life on a periodic grid.
+`tests/conway-game-of-life.rs` is a complete example: Conway's Game of Life on a periodic grid.
 
 ## Structure
 

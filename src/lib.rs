@@ -254,7 +254,7 @@
 //! }
 //! ```
 //!
-//! For a more complete example see `tests/it-conway-game-of-life.rs`, which implements Conway's Game of Life on a periodic grid.
+//! For a more complete example see `tests/conway-game-of-life.rs`, which implements Conway's Game of Life on a periodic grid.
 //!
 //! ## Features
 //!
