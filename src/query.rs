@@ -16,9 +16,8 @@ use std::collections::HashSet;
 /// `EntityView` per matching entity.
 pub struct Query<'w> {
     pub(crate) world: &'w World,
-    // The `with` type list drives candidate selection (smallest matching column) and
-    // the dense-slot hint; the masks drive per-candidate matching. Both are built as
-    // filters are added (feature 10, step 2).
+    /// `with` types, for candidate selection (smallest column) and the dense-slot hint;
+    /// the masks below do the per-candidate matching.
     with: Vec<TypeId>,
     with_mask: u64,
     without_mask: u64,
@@ -28,7 +27,7 @@ pub struct Query<'w> {
 /// One lifecycle-event filter on a [`Query`]. Tagged with the source buffer (published vs
 /// pending) and the event kind (added vs changed) — the same `QueryIter` code path
 /// intersects against either buffer. Carries the resolved [`ComponentId`] so matching
-/// indexes the change-log buffer directly (feature 10, step 3).
+/// indexes the change-log buffer directly.
 #[derive(Clone, Copy)]
 pub(crate) enum EventFilter {
     PublishedAdded(ComponentId),
@@ -156,13 +155,7 @@ impl<'w> IntoIterator for Query<'w> {
             event_filters,
         } = self;
 
-        // Candidate selection picks the smallest set the result is contained in: the
-        // smallest `with` column or the smallest event-filter set (idea-4 P1). An
-        // event query's matches are a subset of each of its event sets, which are
-        // typically a handful of ids on a world of many — walking the event set turns
-        // an O(live entities) scan into O(events). Every `with` type was resolved
-        // (and its bit set) when the filter was added, so a column is always present —
-        // the empty fallback is unreachable but kept defensive.
+        // Walk the smallest set that contains the result: a `with` column or an event set.
         let smallest_column = with
             .iter()
             .filter_map(|type_id| world.column(type_id).map(|column| (*type_id, column)))
@@ -201,10 +194,10 @@ impl<'w> IntoIterator for Query<'w> {
 /// `All` (no `with` filter) iterates every live entity by id. `Column` walks the
 /// smallest matching `with` column by **dense position**, so the slot is known when
 /// the view is yielded — that is what lets [`EntityView::get`] of the candidate type
-/// skip the `EntityId → slot` hash (idea-3 D2b).
+/// skip the `EntityId → slot` hash.
 enum Candidates<'w> {
     All(Box<dyn Iterator<Item = EntityId> + 'w>),
-    /// Drawn from a lifecycle event set (idea-4 P1). Same shape as `All`, but each
+    /// Drawn from a lifecycle event set. Same shape as `All`, but each
     /// candidate must additionally pass a liveness check: an event set can carry ids
     /// despawned since the event was recorded (a recycled index would even pass the
     /// signature test against the *new occupant's* signature).
@@ -230,8 +223,7 @@ impl<'w> Iterator for QueryIter<'w> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            // Pull the next candidate (and its dense-slot hint) first, so the
-            // `&mut candidates` borrow is released before the `&self` filter check.
+            // Pull the candidate first so the `&mut candidates` borrow ends before the filter.
             let (entity, candidate, needs_liveness) = match &mut self.candidates {
                 Candidates::All(iter) => (iter.next()?, None, false),
                 Candidates::Events(iter) => (iter.next()?, None, true),
@@ -293,7 +285,7 @@ fn event_filter_matches(world: &World, filter: EventFilter, entity: EntityId) ->
 }
 
 /// The event set a filter intersects against. Shared by per-candidate matching and by
-/// candidate-set selection (idea-4 P1), which walks the smallest of these directly.
+/// candidate-set selection, which walks the smallest of these directly.
 /// The id came from `require_tracked_id`, so it indexes a real slot (both buffers grow
 /// at register).
 fn event_filter_set(world: &World, filter: EventFilter) -> &HashSet<EntityId> {
@@ -318,7 +310,7 @@ pub struct EntityView<'w> {
     /// Set when this view came from a `with`-column candidate scan: the candidate
     /// column and the dense slot the entity was yielded from. Lets
     /// [`get`](Self::get) of the candidate type read `dense[index]` directly instead
-    /// of hashing (idea-3 D2b).
+    /// of hashing.
     candidate: Option<CandidateHint<'w>>,
 }
 
@@ -340,8 +332,7 @@ impl<'w> EntityView<'w> {
         if let Some(hint) = &self.candidate
             && hint.type_id == TypeId::of::<C>()
         {
-            // Candidate type during a column scan: the dense slot is already known,
-            // so read it directly and skip the `EntityId → slot` hash.
+            // Candidate type during a column scan: read its known dense slot directly.
             return hint.column.get_any_at(hint.index).downcast_ref::<C>();
         }
         self.world.get::<C>(self.id)

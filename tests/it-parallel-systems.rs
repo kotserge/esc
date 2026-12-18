@@ -38,7 +38,7 @@ fn sum_reducer(current: Option<&Sum>, changes: Changes<Sum>) -> Option<Sum> {
     Some(Sum(total))
 }
 
-// 1 — Cross-mode equivalence (systems-only parallel)
+// Cross-mode equivalence (systems-only parallel)
 
 #[test]
 fn parallel_systems_match_serial_end_state() {
@@ -83,7 +83,7 @@ fn parallel_systems_match_serial_end_state() {
     assert_eq!(serial_world.get::<D>(e3), parallel_world.get::<D>(e3));
 }
 
-// 2 — Parallel with mut system (Path X: mut runs concurrently with reads)
+// Parallel with mut system: mut runs concurrently with reads
 
 #[test]
 fn parallel_mut_and_reads_both_apply() {
@@ -111,7 +111,7 @@ fn parallel_mut_and_reads_both_apply() {
     assert_eq!(world.get::<B>(e), Some(&B(99)));
 }
 
-// 3 — Lock fires in parallel mode the same way it fires in serial mode
+// Lock fires in parallel mode the same way it fires in serial mode
 
 #[test]
 #[should_panic(expected = "mutably borrowed by phase 'tick'")]
@@ -135,8 +135,7 @@ fn parallel_mode_lock_still_panics_on_locked_resource_read() {
         .step(&mut world);
 }
 
-// 4 — Order-independent reducer: serial and parallel give the same result; parallel is
-//     stable across many runs.
+// Order-independent reducer: serial and parallel agree, and parallel is stable across runs.
 
 #[test]
 fn order_independent_reducer_equivalence() {
@@ -194,7 +193,7 @@ fn order_independent_reducer_equivalence() {
     }
 }
 
-// 5 — Path-X panic safety: one of two mut systems panics; both resources are restored.
+// Panic safety: one of two mut systems panics; both resources are restored.
 
 #[test]
 fn parallel_mut_panic_restores_all_resources_and_releases_lock() {
@@ -216,8 +215,7 @@ fn parallel_mut_panic_restores_all_resources_and_releases_lock() {
     let result = catch_unwind(AssertUnwindSafe(|| phase.step(&mut world)));
     assert!(result.is_err(), "panic should propagate");
 
-    // Both resources are back on the world (values may reflect partial mutation; we
-    // only assert structural restoration per the D16 invariant).
+    // Both resources are back on the world; their values may reflect partial mutation.
     assert!(world.resource::<Counter>().is_some());
     assert!(world.resource::<Other>().is_some());
 
@@ -232,7 +230,7 @@ fn parallel_mut_panic_restores_all_resources_and_releases_lock() {
     assert_eq!(world.resource::<Counter>(), Some(&Counter(99)));
 }
 
-// 6 — Phase::parallel() is idempotent.
+// Phase::parallel() is idempotent.
 
 #[test]
 fn parallel_is_idempotent() {
@@ -261,7 +259,7 @@ fn parallel_is_idempotent() {
     assert_eq!(world_a.get::<A>(ea), Some(&A(5)));
 }
 
-// 7 — All four combinations of parallel / parallel_reduce produce the same end state.
+// All four combinations of parallel / parallel_reduce produce the same end state.
 
 #[test]
 fn parallel_reduce_combinations_equivalence() {
@@ -295,7 +293,7 @@ fn parallel_reduce_combinations_equivalence() {
     assert_eq!(run(true, true), baseline);
 }
 
-// 8 — Phase::parallel_reduce() is idempotent.
+// Phase::parallel_reduce() is idempotent.
 
 #[test]
 fn parallel_reduce_is_idempotent() {

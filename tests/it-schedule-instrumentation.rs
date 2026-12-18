@@ -1,5 +1,5 @@
-//! Schedule instrumentation (feature 9): `StepReport` timing, apply-pass counts,
-//! and type-keyed metric producers. Covers `research.md` D12 cases 2–10.
+//! Schedule instrumentation: `StepReport` timing, apply-pass counts, and type-keyed
+//! metric producers.
 
 use esc::prelude::*;
 
@@ -16,10 +16,9 @@ struct Position(i32, i32);
 #[derive(Clone, Copy)]
 struct Tag;
 
-// `Position` resolves through each phase's default strategy below — no custom
-// reducer is needed for these tests.
+// `Position` resolves through each phase's default strategy below; no reducer needed.
 
-// D12.2 — cold path is inert: a non-instrumented schedule returns an empty report.
+// Cold path is inert: a non-instrumented schedule returns an empty report.
 #[test]
 fn uninstrumented_schedule_returns_empty_report() {
     let mut world = world();
@@ -37,7 +36,7 @@ fn uninstrumented_schedule_returns_empty_report() {
     assert!(report.metric::<Position>().is_none());
 }
 
-// D12.3 — per-phase reports are attributed by name, in registration order.
+// Per-phase reports are attributed by name, in registration order.
 #[test]
 fn instrumented_schedule_reports_phases_by_name() {
     let mut world = world();
@@ -62,7 +61,7 @@ fn instrumented_schedule_reports_phases_by_name() {
     assert_eq!(names, ["a", "b"]);
 }
 
-// D12.4 — counts reflect the apply pass, including the despawn-driven group drop.
+// Counts reflect the apply pass, including the despawn-driven group drop.
 #[test]
 fn phase_report_counts_match_apply_pass() {
     let mut world = world();
@@ -99,7 +98,7 @@ fn phase_report_counts_match_apply_pass() {
     assert_eq!(p.groups(), 1); // e2's Position group dropped (despawned); e1 remains
 }
 
-// D12.5 — derived metrics round-trip by type; two distinct newtypes coexist.
+// Derived metrics round-trip by type; two distinct newtypes coexist.
 #[test]
 fn metrics_round_trip_by_type() {
     struct TagCount(usize);
@@ -118,7 +117,7 @@ fn metrics_round_trip_by_type() {
     assert_eq!(report.metric::<Doubled>().map(|m| m.0), Some(4));
 }
 
-// D12.6 — registering a second producer for the same type replaces the first.
+// Registering a second producer for the same type replaces the first.
 #[test]
 fn duplicate_metric_type_last_registration_wins() {
     struct Count(usize);
@@ -132,8 +131,7 @@ fn duplicate_metric_type_last_registration_wins() {
     assert_eq!(report.metric::<Count>().map(|m| m.0), Some(2));
 }
 
-// D12.7 — with_metric implies instrumentation: timing is populated without an
-// explicit instrumented() call.
+// `with_metric` implies instrumentation: timing is populated without `instrumented()`.
 #[test]
 fn with_metric_implies_instrumented() {
     struct Count(usize);
@@ -155,7 +153,7 @@ fn with_metric_implies_instrumented() {
     assert_eq!(report.metric::<Count>().map(|m| m.0), Some(7));
 }
 
-// D12.8 — a producer sees the fully-applied, unlocked world at the step boundary.
+// A producer sees the fully-applied, unlocked world at the step boundary.
 #[test]
 fn metric_producer_sees_applied_unlocked_world() {
     struct Counter(i32);
@@ -171,8 +169,7 @@ fn metric_producer_sees_applied_unlocked_world() {
 
     let report = Schedule::new()
         .with_phase(Phase::new("tick").with_mut_system(bump))
-        // Reading `Counter` here would panic if the phase lock were still held,
-        // and would see the pre-step value if the producer ran before apply.
+        // Would panic under a held phase lock, or see the pre-step value before apply.
         .with_metric(|w: &World| Seen(w.resource::<Counter>().map_or(-1, |c| c.0)))
         .step(&mut world);
 
@@ -180,7 +177,7 @@ fn metric_producer_sees_applied_unlocked_world() {
     assert_eq!(world.resource::<Counter>().map(|c| c.0), Some(1));
 }
 
-// D12.9 — counts and metric values are identical under serial and parallel modes.
+// Counts and metric values are identical under serial and parallel modes.
 #[test]
 fn parallel_matches_serial_for_counts_and_metrics() {
     struct Live(usize);
@@ -226,8 +223,7 @@ fn parallel_matches_serial_for_counts_and_metrics() {
     );
 }
 
-// D12.10 — calling Phase::step directly returns counts with a zero elapsed (the
-// phase does not time itself).
+// Calling Phase::step directly returns counts with a zero elapsed.
 #[test]
 fn direct_phase_step_reports_counts_with_zero_elapsed() {
     let mut world = world();

@@ -1,10 +1,6 @@
-//! Behaviour gate for the ComponentId-bucketed, sparse-routed write pipeline
-//! (`docs/migration/2-write-pipeline-bucketing/`, step 2). The rewrite replaced the
-//! global `(TypeId, EntityId)` collection map with per-`ComponentId` buckets grouped
-//! through each column's array-indexed sparse slot. These tests pin the semantics the
-//! restructure must keep invisible: multi-system grouping, collection order under LWW,
-//! the add-vs-update split, drop-against-despawn, the added-vs-changed lifecycle
-//! classification (now derived from the grouping path), and serial/parallel_reduce parity.
+//! Write-pipeline semantics: multi-system grouping, collection order under LWW, the
+//! add-vs-update split, drop-against-despawn, the added-vs-changed lifecycle
+//! classification, and serial/parallel_reduce parity.
 
 use esc::prelude::*;
 use std::collections::HashSet;
@@ -33,7 +29,7 @@ fn sum_tag(current: Option<&Tag>, changes: Changes<Tag>) -> Option<Tag> {
     })))
 }
 
-/// D2 — every system's contribution to one `(type, entity)` reaches the reducer in a
+/// Every system's contribution to one `(type, entity)` reaches the reducer in a
 /// single `Changes`. A sum reducer over three systems must total all three deltas; a
 /// dropped change would not sum to 12.
 #[test]
@@ -57,7 +53,7 @@ fn multi_system_writes_to_one_pair_are_reduced_together() {
     assert_eq!(world.get::<Score>(e), Some(&Score(12)));
 }
 
-/// D2 / LWW order — a single system's `Set`s are accumulated in push order, so
+/// A single system's `Set`s are accumulated in push order, so
 /// `LastWriteWins` keeps the last. The bucketing must not reorder within a batch.
 #[test]
 fn last_write_wins_keeps_collection_order_within_a_system() {
@@ -81,7 +77,7 @@ fn last_write_wins_keeps_collection_order_within_a_system() {
     assert_eq!(world.get::<Score>(e), Some(&Score(9)));
 }
 
-/// D3 — adds and updates mix within one step across types. An update folds onto the prior
+/// Adds and updates mix within one step across types. An update folds onto the prior
 /// value (the slot's `current`); an add starts from `None` (0). `e1` updates `Score` and
 /// adds `Tag`; `e2` adds `Score` and updates `Tag` — the routing must split them per pair.
 #[test]
@@ -114,7 +110,7 @@ fn add_and_update_mix_across_types_in_one_step() {
     assert_eq!(world.get::<Tag>(e2), Some(&Tag(21))); // update: 20 + 1
 }
 
-/// D6 — a `Set` targeting an entity despawned the same step is dropped, not treated as an
+/// A `Set` targeting an entity despawned the same step is dropped, not treated as an
 /// add resurrecting the component. Despawn runs before grouping, so the victim's slot is
 /// gone and the post-despawn `exists` check drops its change.
 #[test]
@@ -143,7 +139,7 @@ fn set_to_entity_despawned_this_step_is_dropped() {
     assert_eq!(world.query().with::<Score>().into_iter().count(), 1);
 }
 
-/// D6 — the added-vs-changed split follows from the grouping path (update ⟹ changed,
+/// The added-vs-changed split follows from the grouping path (update ⟹ changed,
 /// add ⟹ added), with no separate presence probe. `had` updates (changed), `gains` adds
 /// (added), `loses` is removed.
 #[test]
@@ -190,7 +186,7 @@ fn lifecycle_classifies_added_changed_removed_by_path() {
     assert_eq!(removed, HashSet::from([loses]));
 }
 
-/// D5 — `parallel_reduce` produces identical results to the serial reduce: two systems
+/// `parallel_reduce` produces identical results to the serial reduce: two systems
 /// add to every entity's `Score` and a sum reducer folds them, with grouping done the same
 /// hash-free way in both modes.
 #[test]

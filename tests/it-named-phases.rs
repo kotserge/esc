@@ -147,8 +147,7 @@ fn per_phase_reducers_are_independent() {
         )
         .step(&mut world);
 
-    // Phase A resolves under LastWriteWins → Value(2).
-    // Phase B then sums against current: 2 + 10 + 20 = 32.
+    // Phase A resolves to Value(2) under LastWriteWins; phase B sums 2 + 10 + 20 = 32.
     assert_eq!(world.get::<Value>(entity), Some(&Value(32)));
 }
 

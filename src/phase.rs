@@ -73,12 +73,10 @@ enum PhaseEntry {
 pub struct Phase {
     name: String,
     entries: Vec<PhaseEntry>,
-    // A `Vec` rather than a set: it is cloned into the world's lock on every mut step
-    // and probed linearly on every `World::resource` read while locked (idea-4 P7);
-    // duplicate detection at registration scans it, which is fine at builder time.
+    /// Resource types declared `&mut` by this phase's mut systems; cloned into the
+    /// world's lock on every mut step.
     mut_resources: Vec<TypeId>,
-    // The registered type name rides along so step-time panics about a reducer (or
-    // the lack of one) can name the type instead of printing an opaque `TypeId`.
+    /// Per component type: its type name (for panic messages) and its reducer.
     reducers: HashMap<TypeId, (&'static str, Arc<dyn ErasedReducer>)>,
     default_strategy: Option<DefaultStrategy>,
     parallel: bool,
@@ -191,9 +189,6 @@ impl Phase {
             .iter()
             .zip(erased.resource_type_names())
         {
-            // Duplicate-detection is reported on first collision; the partially
-            // populated `mut_resources` is discarded along with `self` since the
-            // builder consumes by value and a panic unwinds past the caller.
             if self.mut_resources.contains(id) {
                 panic!(
                     "phase '{}' already has a mutable system declaring &mut {name}",
@@ -297,9 +292,7 @@ impl Phase {
             return PhaseReport::counts(0, 0, 0, 0);
         }
 
-        // A read-only phase declares no `&mut R`, so the lock guards nothing —
-        // `assert_unlocked` only ever fires for a declared resource. Skip it (and its per-step
-        // `String` allocation); `unlock_resources` below stays unconditional (`None -> None`).
+        // A read-only phase declares no `&mut R`, so there is nothing to lock.
         if !self.mut_resources.is_empty() {
             world.lock_resources(&self.name, &self.mut_resources);
         }
@@ -336,10 +329,7 @@ impl Phase {
             Err(payload) => resume_unwind(payload),
         };
 
-        // Bucket each Set/Remove by its column's `ComponentId` (an array index, no
-        // compound-key hash); spawns/despawns are gathered as before. Resolving the id
-        // here is the one registry lookup per proposal — the rest of the pipeline is
-        // keyed by id. An unregistered type panics here, as it did at apply before.
+        // Bucket each Set/Remove by its column's `ComponentId`; an unregistered type panics.
         let mut buckets: Vec<TypeBucket> = (0..world.columns.len())
             .map(|_| TypeBucket::default())
             .collect();
@@ -380,10 +370,7 @@ impl Phase {
             }
         }
 
-        // Resolve each reducer to its column's `ComponentId` once per step (≤ M entries),
-        // so reduce/apply index an array by id instead of hashing a `TypeId` per group.
-        // A reducer for a type the world never registered is a programming error: it
-        // could never run, silently degrading to the default strategy (idea-4 L4).
+        // Index reducers by `ComponentId`; a reducer for an unregistered type panics.
         let mut reducer_by_id: Vec<Option<&Arc<dyn ErasedReducer>>> =
             vec![None; world.columns.len()];
         for (type_id, (type_name, reducer)) in &self.reducers {
@@ -397,9 +384,7 @@ impl Phase {
             }
         }
 
-        // Validate reducer coverage before any mutation (idea-4 L3): by now the buckets
-        // know every targeted component type, so a missing reducer can panic while the
-        // world is still exactly as the systems saw it — no half-applied state.
+        // Validate reducer coverage before any mutation, so this panic leaves the world as is.
         if self.default_strategy.is_none() {
             for (index, bucket) in buckets.iter().enumerate() {
                 if !bucket.changes.is_empty() && reducer_by_id[index].is_none() {
@@ -413,16 +398,10 @@ impl Phase {
             }
         }
 
-        // Drop despawn targets that are not live (already-dead or stale ids): the
-        // despawn would be a no-op, but recording it would publish phantom `despawned`
-        // / per-component `removed` events — and with a recycled index the stale id
-        // would read the *new occupant's* signature (idea-4 B2). Filtering up front
-        // also keeps the report's despawn count honest (L2).
+        // Drop non-live targets: a stale id would record events from its index's new occupant.
         despawns.retain(|entity| world.exists(*entity));
 
-        // Despawn before grouping: a despawn's `swap_remove` shifts dense slots, so the
-        // slot-keyed grouping below must see the final post-despawn layout. Record the
-        // lifecycle events first (they read the pre-despawn signature), then despawn.
+        // Despawn before grouping (swap_remove shifts slots); events read the old signature.
         for entity in &despawns {
             world.record_despawn_events(*entity);
         }
@@ -430,16 +409,7 @@ impl Phase {
             world.despawn(*entity);
         }
 
-        // Group changes per (component, entity) without a compound-key hash. Updates
-        // (entity already holds the component) route through the column's array-indexed
-        // sparse slot and accumulate via an epoch-stamped scratch — bumped per bucket,
-        // so its clear cost is O(touched), not O(column). The scratch itself lives on
-        // the world (idea-4 P2): it is taken out for the loop, grown only to the
-        // largest column actually touched, and put back — a sparse or no-op step
-        // allocates nothing. The rare adds (a live entity gaining the component) have
-        // no slot, so they group through a small per-bucket map sized by distinct adds.
-        // slot-present ⟹ live (despawn cleared dead entities' slots), so the
-        // drop-against-despawn check is only needed on the add path.
+        // Group changes per (component, entity): updates by dense slot, adds by entity.
         let mut scratch = std::mem::take(&mut world.scratch);
         let mut grouped: Vec<Grouped> = Vec::new();
 
@@ -457,6 +427,7 @@ impl Phase {
             let mut adds: HashMap<EntityId, usize> = HashMap::new();
             for (entity, change) in bucket.changes {
                 match column.slot_of_erased(entity) {
+                    // A slot implies a live entity: despawn cleared dead entities' slots.
                     Some(slot) => {
                         if scratch.seen[slot] == epoch {
                             grouped[scratch.group_at[slot] as usize]
@@ -539,8 +510,7 @@ impl Phase {
                     world.record_set_event_by_id(id, entity, was_update);
                 }
                 None => {
-                    // Only an update can transition to absent; an add resolving to `None`
-                    // never had a slot, so there is nothing to remove and no event.
+                    // An add resolving to `None` never had a slot: nothing to remove, no event.
                     if was_update {
                         world.raw_remove_by_id(id, entity);
                         world.record_remove_event_by_id(id, entity);
@@ -632,7 +602,7 @@ fn collect_or_resume_first_panic<T>(results: Vec<Result<T, Box<dyn Any + Send>>>
 
 /// Runs `entries` concurrently via rayon's work-stealing pool. Mut entries' resources are
 /// taken before fan-out and put back after join — including on panic — so the consistency
-/// invariant from feature 4 D16 carries through to parallel mode. Returns per-entry
+/// guarantee of [`Phase::step`] carries through to parallel mode. Returns per-entry
 /// `Proposals` in registration order; re-raises the first panic after every put-back has
 /// run.
 fn run_systems_parallel(
@@ -642,10 +612,7 @@ fn run_systems_parallel(
 ) -> Vec<Proposals> {
     use rayon::prelude::*;
 
-    // Take one system at a time so a panic mid-take (a declared resource missing)
-    // can put back everything already taken before re-raising — a plain
-    // `map(..).collect()` would drop the partially built slots during unwind and
-    // lose earlier systems' resources (idea-4 B3).
+    // Take one system at a time so a panic mid-take can put back what was already taken.
     let mut slots: Vec<Option<Box<dyn Any + Send>>> = Vec::with_capacity(entries.len());
     for entry in entries {
         let slot = match entry {

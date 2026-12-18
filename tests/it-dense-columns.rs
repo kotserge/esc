@@ -1,7 +1,6 @@
-//! Storage-edge coverage for the dense component columns (idea-3 D2).
+//! Storage-edge coverage for the dense component columns.
 //!
-//! These exercise, through the public API, the behaviours the previous boxed
-//! map-of-maps never had to get right and the dense `TypedColumn<C>` now must:
+//! These exercise, through the public API, the storage edges of `TypedColumn<C>`:
 //! dropping an emptied column, `swap_remove` keeping survivors addressable,
 //! multi-column churn, the reducer seeing the inline stored `current`, and
 //! lifecycle events surviving a `swap_remove`-driven despawn. The internal storage
@@ -62,8 +61,7 @@ fn swap_remove_through_schedule_keeps_survivors_addressable() {
     let e2 = world.spawn(ComponentBundle::new().with(Position(20)));
     let e3 = world.spawn(ComponentBundle::new().with(Position(30)));
 
-    // Remove the *middle* entity's component: the dense column must swap the last
-    // element into the freed slot and repoint its index.
+    // Remove the middle entity's component: the last element swaps into its slot.
     let remove_middle = move |_w: &World| Proposals::from_iter([Proposal::remove::<Position>(e2)]);
     let schedule = Schedule::new().with_phase(
         Phase::new("p")
@@ -96,8 +94,7 @@ fn interleaved_churn_then_two_component_query_returns_survivors() {
     // Has Position but no Velocity: must never match the two-component query.
     let pos_only = world.spawn(ComponentBundle::new().with(Position(4)));
 
-    // One step despawns `drop_it` (swap_remove across both columns) and spawns a
-    // fresh two-component entity. No Set/Remove proposals, so no reducer needed.
+    // Despawn `drop_it` (swap_remove across both columns) and spawn a fresh entity.
     let churn = move |_w: &World| {
         Proposals::from_iter([
             Proposal::despawn(drop_it),
@@ -126,9 +123,7 @@ fn interleaved_churn_then_two_component_query_returns_survivors() {
 
 #[test]
 fn reducer_sees_inline_current_across_ticks() {
-    // Accumulating reducer: next = current + the set value. If the reducer did not
-    // receive the inline stored `current`, the counter would never exceed the
-    // per-tick increment.
+    // next = current + set value; without the stored `current` it never exceeds one step.
     fn accumulate(current: Option<&Counter>, changes: Changes<Counter>) -> Option<Counter> {
         let mut total = current.map_or(0, |c| c.0);
         for change in changes {
@@ -162,8 +157,7 @@ fn lifecycle_events_survive_swap_remove_despawn() {
     let b = world.spawn(ComponentBundle::new().with(Position(2)));
     let c = world.spawn(ComponentBundle::new().with(Position(3)));
 
-    // Despawn the middle entity, forcing a swap_remove inside the Position column
-    // while the despawn also records `despawned` + tracked-type `removed`.
+    // Despawn the middle entity: a swap_remove plus `despawned` and `removed` events.
     let despawn_b = move |_w: &World| Proposals::from_iter([Proposal::despawn(b)]);
     let schedule = Schedule::new().with_phase(
         Phase::new("p")
@@ -184,9 +178,7 @@ fn lifecycle_events_survive_swap_remove_despawn() {
     assert_eq!(world.get::<Position>(c), Some(&Position(3)));
 }
 
-// --- D2b: dense-iteration query fast path ---
-// `EntityView::get::<C>()` reads the candidate column's value from the known dense
-// slot instead of hashing. These pin that the fast path is invisible.
+// --- Dense-iteration fast path: `EntityView::get` reads the candidate's known slot ---
 
 #[test]
 fn dense_iteration_fast_path_matches_world_get_after_churn() {
@@ -225,8 +217,7 @@ fn two_component_query_reads_candidate_and_noncandidate() {
                 .with(Velocity(i + 1)),
         );
     }
-    // One of Position/Velocity is the candidate (fast dense read); the other goes
-    // through the fallback hash path. Both must be correct.
+    // One type is the candidate (dense read), the other takes the fallback path.
     for view in world.query().with::<Position>().with::<Velocity>() {
         let p = view.get::<Position>().expect("has Position");
         let v = view.get::<Velocity>().expect("has Velocity");
@@ -241,8 +232,7 @@ fn no_with_query_get_uses_fallback() {
     let a = world.spawn(ComponentBundle::new().with(Position(7)));
     world.spawn(ComponentBundle::new().with(Velocity(9)));
 
-    // A `without`-only query has no candidate column, so the view's hint is `None`
-    // and `get` must still resolve via the fallback hash path.
+    // A `without`-only query has no candidate column, so `get` takes the fallback path.
     let mut found_a = false;
     for view in world.query().without::<Velocity>() {
         if view.id() == a {
@@ -253,15 +243,14 @@ fn no_with_query_get_uses_fallback() {
     assert!(found_a);
 }
 
-// --- D3: generational entity ids + index recycling ---
+// --- Generational entity ids + index recycling ---
 
 #[test]
 fn despawned_index_is_reused_with_a_distinct_generation() {
     let mut world = world();
     let a = world.spawn(ComponentBundle::new().with(Position(1)));
     world.despawn(a);
-    // The freed index is reused by the next spawn, but with a bumped generation, so
-    // the ids differ and the stale `a` is rejected everywhere.
+    // The freed index is reused with a bumped generation, so the stale `a` is rejected.
     let b = world.spawn(ComponentBundle::new().with(Position(2)));
 
     assert_ne!(a, b);

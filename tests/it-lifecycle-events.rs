@@ -37,9 +37,7 @@ fn lww_velocity(_current: Option<&Velocity>, changes: Changes<Velocity>) -> Opti
     next
 }
 
-// ---------------------------------------------------------------------------
-// Test 2 — Query::changed::<C>() returns (Some -> Some) entities
-// ---------------------------------------------------------------------------
+// Query::changed::<C>() returns (Some -> Some) entities
 
 #[test]
 fn changed_contains_some_to_some_transitions() {
@@ -68,9 +66,7 @@ fn changed_contains_some_to_some_transitions() {
     assert!(changed.contains(&e));
 }
 
-// ---------------------------------------------------------------------------
-// Test 3 — Query::added::<C>() returns only first-time appearance + disjoint
-// ---------------------------------------------------------------------------
+// Query::added::<C>() returns only first-time appearance + disjoint
 
 #[test]
 fn added_first_time_only_and_disjoint_from_changed() {
@@ -124,9 +120,7 @@ fn added_first_time_only_and_disjoint_from_changed() {
     assert!(added3.is_disjoint(&changed3));
 }
 
-// ---------------------------------------------------------------------------
-// Test 4 — World::removed::<C>() covers both Remove proposal and Despawn-with-C
-// ---------------------------------------------------------------------------
+// World::removed::<C>() covers both Remove proposal and Despawn-with-C
 
 #[test]
 fn removed_covers_remove_proposal_and_despawn() {
@@ -169,9 +163,7 @@ fn removed_covers_remove_proposal_and_despawn() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Test 5 — World::despawned() only via Proposal::despawn
-// ---------------------------------------------------------------------------
+// World::despawned() only via Proposal::despawn
 
 #[test]
 fn despawned_only_via_proposal() {
@@ -192,9 +184,7 @@ fn despawned_only_via_proposal() {
     assert!(despawned.contains(&e));
 }
 
-// ---------------------------------------------------------------------------
-// Test 5b — Direct world mutations outside Phase::step are silent
-// ---------------------------------------------------------------------------
+// Direct world mutations outside Phase::step are silent
 
 #[test]
 fn direct_world_mutations_are_silent() {
@@ -216,9 +206,7 @@ fn direct_world_mutations_are_silent() {
     assert_eq!(world.query().changed::<Position>().into_iter().count(), 0);
 }
 
-// ---------------------------------------------------------------------------
-// Test 6 — World::spawned() + per-component added on spawn
-// ---------------------------------------------------------------------------
+// World::spawned() + per-component added on spawn
 
 #[test]
 fn spawned_emits_entity_and_per_component_added() {
@@ -263,11 +251,7 @@ fn spawned_emits_entity_and_per_component_added() {
     assert!(added_vel.contains(&e));
 }
 
-// ---------------------------------------------------------------------------
-// Test 6b — despawn fires `removed` for every tracked component the entity has,
-// and only the tracked ones (the signature & tracked_mask derivation, feature 10
-// step 3). The entity carries two tracked components plus an untracked one.
-// ---------------------------------------------------------------------------
+// Despawn fires `removed` for each tracked component the entity has, and only those
 
 #[test]
 fn despawn_emits_removed_for_each_tracked_component_only() {
@@ -293,13 +277,10 @@ fn despawn_emits_removed_for_each_tracked_component_only() {
     assert_eq!(removed_pos, HashSet::from([e]));
     assert_eq!(removed_vel, HashSet::from([e]));
     assert_eq!(despawned, HashSet::from([e]));
-    // Untracked is never tracked, so it has no `removed` set to read — reading it
-    // would panic; its absence is asserted by the two tracked sets being exactly {e}.
+    // Reading `removed::<Untracked>` would panic; the exact tracked sets cover it.
 }
 
-// ---------------------------------------------------------------------------
-// Test 7 — Same-tick consistent snapshot across phases
-// ---------------------------------------------------------------------------
+// Same-tick consistent snapshot across phases
 
 #[test]
 fn same_tick_consistent_snapshot_across_phases() {
@@ -331,8 +312,7 @@ fn same_tick_consistent_snapshot_across_phases() {
     // Tick 1: phase A writes; phase B reads published which is empty (first tick).
     schedule.step(&mut world);
 
-    // Tick 2: phase B should now see tick 1's writes via published.
-    // Replace the schedule with one that asserts the e is present.
+    // Tick 2: phase B now sees tick 1's writes via published.
     let assert_has_changed = move |w: &World| {
         let changed: HashSet<EntityId> = w
             .query()
@@ -352,9 +332,7 @@ fn same_tick_consistent_snapshot_across_phases() {
     schedule2.step(&mut world);
 }
 
-// ---------------------------------------------------------------------------
-// Test 8 — Visibility cleared on next Schedule::step
-// ---------------------------------------------------------------------------
+// Visibility cleared on next Schedule::step
 
 #[test]
 fn visibility_cleared_on_next_schedule_step() {
@@ -382,13 +360,6 @@ fn visibility_cleared_on_next_schedule_step() {
         )
         .step(&mut world);
 
-    // Now (between Schedule::step calls) published holds tick 2's view, which contains e1 only
-    // (it was Some -> Some in tick 2 because nothing wrote e1).
-    // Wait — actually tick 2 only writes e2. So published in the "after tick 2" snapshot holds
-    // the events from tick 2 (e2 only). Let's verify.
-    // But the published view only updates at the next flush_events. Currently the *pending* of
-    // tick 2 has e2 (Some -> Some). After tick 3's flush, published has e2 only.
-
     // Tick 3: no writes.
     Schedule::new()
         .with_phase(
@@ -412,9 +383,7 @@ fn visibility_cleared_on_next_schedule_step() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test 9 — flush_events is the explicit boundary
-// ---------------------------------------------------------------------------
+// `flush_events` is the explicit boundary
 
 #[test]
 fn flush_events_is_explicit_boundary() {
@@ -446,9 +415,7 @@ fn flush_events_is_explicit_boundary() {
     assert_eq!(world.spawned().count(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Test 10 — Untracked type panics on Query::changed / Query::added
-// ---------------------------------------------------------------------------
+// Untracked type panics on Query::changed / Query::added
 
 #[test]
 #[should_panic(expected = "World::track")]
@@ -464,9 +431,7 @@ fn untracked_query_added_panics() {
     let _ = world.query().added::<Untracked>();
 }
 
-// ---------------------------------------------------------------------------
-// Test 11 — Untracked type panics on World::removed
-// ---------------------------------------------------------------------------
+// Untracked type panics on World::removed
 
 #[test]
 #[should_panic(expected = "World::track")]
@@ -475,9 +440,7 @@ fn untracked_world_removed_panics() {
     let _ = world.removed::<Untracked>();
 }
 
-// ---------------------------------------------------------------------------
-// Test 12 — (Some -> Some) reducer no-op still fires changed (not added)
-// ---------------------------------------------------------------------------
+// (Some -> Some) reducer no-op still fires changed (not added)
 
 #[test]
 fn some_to_some_no_op_fires_changed_only() {
@@ -510,9 +473,7 @@ fn some_to_some_no_op_fires_changed_only() {
     assert!(!added.contains(&e));
 }
 
-// ---------------------------------------------------------------------------
-// Test 13 — Cost-proportional to change
-// ---------------------------------------------------------------------------
+// Cost-proportional to change
 
 #[test]
 fn cost_proportional_to_change() {
@@ -536,9 +497,7 @@ fn cost_proportional_to_change() {
     assert_eq!(world.query().changed::<Position>().into_iter().count(), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Test 14 — Composes with Phase::parallel()
-// ---------------------------------------------------------------------------
+// Composes with Phase::parallel()
 
 #[test]
 fn composes_with_parallel() {
@@ -573,9 +532,7 @@ fn composes_with_parallel() {
     assert_eq!(run(false), run(true));
 }
 
-// ---------------------------------------------------------------------------
-// Test 15 — Composes with Phase::parallel_reduce()
-// ---------------------------------------------------------------------------
+// Composes with Phase::parallel_reduce()
 
 #[test]
 fn composes_with_parallel_reduce() {
@@ -610,9 +567,7 @@ fn composes_with_parallel_reduce() {
     assert_eq!(run(false), run(true));
 }
 
-// ---------------------------------------------------------------------------
-// Test 16 — pending() reads see this-tick writes
-// ---------------------------------------------------------------------------
+// `pending()` reads see this-tick writes
 
 #[test]
 fn pending_reads_see_this_tick_writes() {
@@ -644,9 +599,7 @@ fn pending_reads_see_this_tick_writes() {
         .step(&mut world);
 }
 
-// ---------------------------------------------------------------------------
-// Test 17 — Bare reads and pending reads are disjoint
-// ---------------------------------------------------------------------------
+// Bare reads and pending reads are disjoint
 
 #[test]
 fn bare_and_pending_reads_are_disjoint() {
@@ -688,9 +641,7 @@ fn bare_and_pending_reads_are_disjoint() {
         .step(&mut world);
 }
 
-// ---------------------------------------------------------------------------
-// Test 18 — pending() reads share the same panic semantics
-// ---------------------------------------------------------------------------
+// `pending()` reads share the same panic semantics
 
 #[test]
 #[should_panic(expected = "World::track")]
@@ -706,9 +657,7 @@ fn pending_untracked_query_changed_panics() {
     let _ = world.query().pending().changed::<Untracked>();
 }
 
-// ---------------------------------------------------------------------------
-// Test 19 — Composes with Phase::parallel() for pending reads
-// ---------------------------------------------------------------------------
+// Composes with Phase::parallel() for pending reads
 
 #[test]
 fn pending_reads_compose_with_parallel() {
@@ -754,10 +703,7 @@ fn pending_reads_compose_with_parallel() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Late track::<C> retroactively indexes existing entities so subsequent
-// despawns still fire `removed::<C>`. Locks in feature 8 D3.
-// ---------------------------------------------------------------------------
+// A late `track::<C>` still fires `removed::<C>` when an earlier entity despawns
 
 #[test]
 fn track_after_spawn_emits_removed_event_for_existing_entity() {
@@ -770,8 +716,7 @@ fn track_after_spawn_emits_removed_event_for_existing_entity() {
     // Flush so the published view starts clean.
     world.flush_events();
 
-    // Despawn via a proposal-driven schedule step; second step's flush publishes the
-    // first step's events so they're visible via the bare reads.
+    // The second step's flush publishes the first step's despawn events.
     let despawn = move |_w: &World| Proposals::from_iter([Proposal::despawn(e)]);
     let schedule = Schedule::new().with_phase(
         Phase::new("p")

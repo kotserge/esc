@@ -472,7 +472,7 @@ The public API is exported from the crate root and from `esc::prelude::*`. Modul
 use esc::prelude::*;
 ```
 
-For more, the integration tests under `tests/` are worked examples, and the design history lives under `docs/`.
+For more, the integration tests under `tests/` are worked examples.
 
 [`World`]: crate::World
 [`World::flush_events`]: crate::World::flush_events

@@ -10,9 +10,7 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// A type-erased component value. With component registration (feature 10) columns
-/// are created at `register::<C>()`, so the apply path no longer needs the value to
-/// carry a column constructor — a plain `Box<dyn Any>` suffices again.
+/// A type-erased component value.
 pub(crate) type AnyComponent = Box<dyn Any + Send + Sync>;
 /// A type-erased resource value.
 pub(crate) type AnyResource = Box<dyn Any + Send + Sync>;
@@ -24,7 +22,7 @@ pub(crate) enum ErasedChange {
 }
 
 /// The erased changes bucketed for one `(component, entity)` group, with the common
-/// single-change case stored inline (idea-3 D4): a group almost always holds exactly
+/// single-change case stored inline: a group almost always holds exactly
 /// one change, so a `Vec` per group is one needless heap allocation. Spills to a
 /// `Vec` only at 2+ changes (multiple systems writing the same pair). Push order is
 /// preserved so `LastWriteWins` (via [`into_last`](Self::into_last)) and any
@@ -165,7 +163,7 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     /// Panics if any declared resource is absent (the message names the phase and the
     /// missing type). The panic fires **before any resource is removed** — every
     /// declared type is validated first, so the world is untouched on unwind (a
-    /// partial take would drop the already-removed resources; idea-4 B3).
+    /// partial take would drop the already-removed resources).
     fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send>;
 
     /// Runs the user's closure with `&World` and the `&mut R` references unpacked from
@@ -246,8 +244,7 @@ macro_rules! impl_erased_mut {
             F: Fn(&World, $(&mut $R),+) -> Proposals + Send + Sync + 'static,
         {
             fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send> {
-                // Validate every declared type before removing any, so a missing
-                // resource panics with the world untouched (idea-4 B3).
+                // Check every declared type before taking any: a panic leaves the world as is.
                 $(assert_resource_present::<$R>(world, phase_name);)+
                 $(let $r = take_or_panic::<$R>(world, phase_name);)+
                 Box::new(($($r,)+))
@@ -256,14 +253,14 @@ macro_rules! impl_erased_mut {
             fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals {
                 let ($($r,)+) = taken
                     .downcast_mut::<($($R,)+)>()
-                    .expect("BUG: Path-X slot type mismatch");
+                    .expect("BUG: taken-resource slot type mismatch");
                 (self.system)(world, $($r),+)
             }
 
             fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>) {
                 let ($($r,)+) = *taken
                     .downcast::<($($R,)+)>()
-                    .expect("BUG: Path-X slot type mismatch");
+                    .expect("BUG: taken-resource slot type mismatch");
                 $(world.insert_resource($r);)+
             }
 
@@ -375,8 +372,7 @@ mod tests {
             matches!(c, ErasedChanges::Many(_)),
             "2+ changes spill to a Vec"
         );
-        // Iteration preserves push order (so order-sensitive reducers see the same
-        // sequence a Vec would have given).
+        // Iteration preserves push order.
         assert_eq!(
             c.into_iter().map(val).collect::<Vec<_>>(),
             vec![Some(1), None, Some(3)]

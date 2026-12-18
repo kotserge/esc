@@ -2,15 +2,12 @@
 //!
 //! Each component type's column owns its `C` values inline in a `Vec<C>` (no
 //! per-value `Box`), with a parallel `Vec<EntityId>` mapping dense index → entity
-//! and a sparse `Vec<u32>` mapping entity index → dense slot. This replaces the
-//! previous `HashMap<EntityId, Box<dyn Any>>` per type: storage allocations drop
-//! from one-per-value to amortized `Vec` growth, and the values of one type are
-//! contiguous in memory.
+//! and a sparse `Vec<u32>` mapping entity index → dense slot. Storage grows by
+//! amortized `Vec` growth, and the values of one type are contiguous in memory.
 //!
 //! The column is reached type-erased through [`ErasedColumn`] (the apply path has
 //! only a `TypeId`); the `C`-aware `World::insert` / `World::remove` fast paths
-//! recover the concrete column via [`ErasedColumn::as_any_mut`]. See
-//! `docs/idea/3-component-storage-performance/d2-dense-component-columns/`.
+//! recover the concrete column via [`ErasedColumn::as_any_mut`].
 
 use crate::component::Component;
 use crate::entity::EntityId;
@@ -41,7 +38,7 @@ pub(crate) trait ErasedColumn: Send + Sync {
 
     /// Borrows the value at dense position `index` as `&dyn Any`.
     ///
-    /// For the query dense-iteration fast path (idea-3 D2b): when iterating a
+    /// For the query dense-iteration fast path: when iterating a
     /// column the dense slot is already known, so this skips the `EntityId → slot`
     /// hash that [`get_any`](Self::get_any) performs. Panics if `index` is out of
     /// range — only ever called with a position the iterator just produced.
@@ -80,8 +77,7 @@ pub(crate) struct TypedColumn<C> {
     sparse: Vec<u32>,
 }
 
-// Manual (not derived) so `C: Default` is not required — a fresh column is empty
-// regardless of the element type.
+// Manual impl: deriving would require `C: Default`.
 impl<C> Default for TypedColumn<C> {
     fn default() -> Self {
         Self {
@@ -300,8 +296,7 @@ mod tests {
         let mut col = TypedColumn::<Pos>::default();
         let mut model: RefModel<EntityId, Pos> = RefModel::new();
 
-        // (index, generation, value, is_insert) — overwrites, non-last removes, and
-        // a reused index with a bumped generation.
+        // (index, generation, value, is_insert): overwrites, non-last removes, a reused index.
         let ops: &[(u32, u32, i64, bool)] = &[
             (0, 0, 10, true),
             (1, 0, 20, true),

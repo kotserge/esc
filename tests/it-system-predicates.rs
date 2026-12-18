@@ -136,8 +136,7 @@ fn composes_with_parallel() {
     let set_b = move |_w: &World| Proposals::from_iter([Proposal::set(e, Counter(2))]);
     let always_false = |_w: &World| false;
 
-    // set_a runs (no predicate); set_b is gated false. Default strategy LastWriteWins
-    // would normally take the second write — but if set_b skips, set_a's write stands.
+    // set_b is gated off, so set_a's write stands instead of LastWriteWins taking set_b's.
     Schedule::new()
         .with_phase(
             Phase::new("tick")

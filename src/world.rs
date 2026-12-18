@@ -18,7 +18,7 @@ use std::any::{Any, TypeId};
 ///
 /// `type_ids` is a plain `Vec` probed linearly: a phase locks at most a handful of
 /// resources, and `assert_unlocked` runs on **every** `World::resource` read while the
-/// lock is held — a few `TypeId` compares beat a hash per read (idea-4 P7).
+/// lock is held — a few `TypeId` compares beat a hash per read.
 pub(crate) struct LockedResources {
     pub(crate) phase_name: String,
     pub(crate) type_ids: Vec<TypeId>,
@@ -31,52 +31,39 @@ pub(crate) struct LockedResources {
 #[derive(Default)]
 pub struct World {
     resources: Resources,
-    // Generational entity-id allocation: `generations[i]` is the current generation
-    // for index `i`; `free_indices` holds indices freed by despawn, available for
-    // reuse; `alive[i]` is whether index `i` currently hosts a live entity. An id is
-    // live iff its index is alive *and* its generation matches `generations[i]` —
-    // two array reads, no hashing (idea-4 P3; replaced the former
-    // `entities: HashSet<EntityId>`). `alive.len() == generations.len()` always.
+    /// Current generation per entity index. An id is live iff its index is alive and
+    /// its generation matches; `alive.len() == generations.len()` always.
     generations: Vec<u32>,
+    /// Indices freed by despawn, available for reuse.
     free_indices: Vec<u32>,
+    /// Whether each index currently hosts a live entity.
     alive: Vec<bool>,
-    // Component registration (feature 10): `registry` maps a component `TypeId` to
-    // its dense `ComponentId`; `columns` is indexed by that id (array, no hash).
-    // The registry is a `Vec` sorted by `TypeId` and binary-searched: at ≤ 64 entries
-    // that is a handful of `u128` compares per resolution, measurably cheaper than a
-    // SipHash `HashMap` probe on the per-entity access paths (idea-4 P4/D5).
-    // Columns are created at `register::<C>()` and are permanent for the world's
-    // life — the apply path never mints one, so a write to an unregistered type
-    // panics rather than silently creating a column.
+    /// Component `TypeId` to dense `ComponentId`, sorted by `TypeId` and binary-searched.
     registry: Vec<(TypeId, ComponentId)>,
+    /// One column per registered type, indexed by `ComponentId`. Created at `register`
+    /// and permanent: the apply path never creates one, so writing an unregistered type
+    /// panics.
     pub(crate) columns: Vec<Box<dyn ErasedColumn>>,
-    // Per-entity component signature: `signatures[entity.index()]` is a `u64` bitmask
-    // with bit `id` set iff the entity has the component with that `ComponentId`.
-    // Maintained on every insert/remove/despawn; queries match a candidate in O(1)
-    // mask ops instead of probing each filtered column (feature 10, step 2). Grown
-    // lazily on insert; an out-of-range or never-written index reads as `0` (no
-    // components) via [`World::signature`].
+    /// Per-entity bitmask indexed by entity index: bit `id` is set iff the entity has the
+    /// component with that `ComponentId`. Maintained on every insert/remove/despawn and
+    /// grown lazily on insert; an unwritten index reads as `0` via `World::signature`.
     signatures: Vec<u64>,
     pub(crate) locked: Option<LockedResources>,
     pub(crate) change_log: ChangeLog,
-    // Lifecycle tracking (feature 10, step 3): `tracked_mask` is a `u64` with bit `id`
-    // set iff that component type opted into lifecycle tracking via `track`. Which
-    // tracked components an entity has is read straight off its signature
-    // (`signature & tracked_mask`) — no separate per-entity index is kept.
+    /// Bit `id` is set iff that component type is tracked via `track`. An entity's
+    /// tracked components are `signature & tracked_mask`.
     pub(crate) tracked_mask: u64,
-    // Persistent grouping scratch for the phase apply pass (idea-4 P2). Owned by the
-    // world because `Phase::step` takes `&self`; taken out with `mem::take` for the
-    // duration of the grouping loop and put back after.
+    /// Grouping scratch for the apply pass. Lives on the world because `Phase::step`
+    /// takes `&self`; the step takes it out with `mem::take` and puts it back.
     pub(crate) scratch: GroupScratch,
 }
 
-/// Persistent scratch for the apply pass's slot-keyed change grouping (idea-4 P2).
+/// Persistent scratch for the apply pass's slot-keyed change grouping.
 ///
 /// `seen[slot] == epoch` marks `slot` as grouped within the current bucket, and
 /// `group_at[slot]` is then its group index. The epoch is bumped per bucket, so
 /// clearing between buckets (and between steps) is free; the vectors grow to the
-/// largest column ever touched and are reused — replacing a per-step
-/// O(largest column) allocate-and-zero that dominated sparse steps on big worlds.
+/// largest column ever touched and are reused.
 #[derive(Default)]
 pub(crate) struct GroupScratch {
     pub(crate) seen: Vec<u32>,
@@ -284,9 +271,8 @@ impl World {
     /// require no opt-in.
     ///
     /// Tracking is not free: every apply-pass write to a tracked type also inserts into
-    /// the tick's event sets (measured at roughly +40 % per `Set` in
-    /// `docs/idea/4-codebase-review/performance-drilldown.md`). Track only the types
-    /// whose lifecycle events something actually reads.
+    /// the tick's event sets. Track only the types whose lifecycle events something
+    /// actually reads.
     ///
     /// # Panics
     /// Panics if `C` was not first registered via [`register`](Self::register) — you
@@ -318,10 +304,7 @@ impl World {
     /// ```
     pub fn track<C: Component>(&mut self) {
         let id = self.require_component_id::<C>();
-        // Setting the bit is all that's needed, even for entities that already have C:
-        // a despawn reads which tracked components an entity holds from
-        // `signature & tracked_mask`, and those entities' signatures already carry C's
-        // bit — so a late `track::<C>` retroactively covers them with no backfill.
+        // No backfill: despawn reads tracked components from `signature & tracked_mask`.
         self.tracked_mask |= id.mask();
     }
 
@@ -415,8 +398,8 @@ impl World {
     /// Proposal-pipeline spawn: as [`spawn`](Self::spawn), but also records the
     /// entity-level `spawned` event plus a per-type `added` event for every tracked
     /// component in the bundle. Each part's [`ComponentId`] is resolved once and shared
-    /// by the insert and the event check, so no per-spawn `TypeId` collection is needed
-    /// (idea-4 P9). Direct `World::spawn` stays silent by design — events describe the
+    /// by the insert and the event check, so no per-spawn `TypeId` collection is needed.
+    /// Direct `World::spawn` stays silent by design — events describe the
     /// proposal pipeline's output only.
     pub(crate) fn spawn_recorded(&mut self, bundle: ComponentBundle) -> EntityId {
         let entity = self.allocate_id();
@@ -445,18 +428,14 @@ impl World {
             return;
         }
         self.alive[entity.index() as usize] = false;
-        // Columns are permanent (created at `register`), so the entity is removed from
-        // each but no column is dropped.
         for column in &mut self.columns {
             column.remove(entity);
         }
-        // Clear the whole signature in one write — the index may be recycled, so a
-        // fresh occupant must start from no components.
+        // The index may be recycled: its next occupant starts with no components.
         if let Some(sig) = self.signatures.get_mut(entity.index() as usize) {
             *sig = 0;
         }
-        // Recycle the index with a bumped generation (wraps after u32::MAX reuses of
-        // this index; see the D3 research note on generation exhaustion).
+        // Recycle the index with a bumped generation (wraps after u32::MAX reuses).
         let index = entity.index() as usize;
         self.generations[index] = self.generations[index].wrapping_add(1);
         self.free_indices.push(entity.index());
@@ -709,7 +688,7 @@ impl World {
 }
 
 /// Resolves `C` to its [`ComponentId`] for a lifecycle read, panicking if `C` is
-/// unregistered (D12) or registered but not tracked. Returns the id so callers index
+/// unregistered or registered but not tracked. Returns the id so callers index
 /// the change-log buffers directly. Shared by the bare `World` / `Query` reads and the
 /// pending-side reads.
 pub(crate) fn require_tracked_id<C: Component>(world: &World) -> ComponentId {

@@ -22,7 +22,7 @@ struct R4(i32);
 #[derive(Debug, PartialEq)]
 struct Marker;
 
-// 1 — mut system mutates and reads back via world.resource
+// Mut system mutates and reads back via world.resource
 
 #[test]
 fn mut_system_mutates_resource() {
@@ -41,7 +41,7 @@ fn mut_system_mutates_resource() {
     assert_eq!(world.resource::<Counter>(), Some(&Counter(5)));
 }
 
-// 2 — mut system reads OTHER resources via &World
+// Mut system reads OTHER resources via &World
 
 #[test]
 fn mut_system_reads_other_resource_via_world() {
@@ -61,7 +61,7 @@ fn mut_system_reads_other_resource_via_world() {
     assert_eq!(world.resource::<Counter>(), Some(&Counter(5)));
 }
 
-// 3 — cross-phase: phase B sees phase A's mutation
+// Cross-phase: phase B sees phase A's mutation
 
 #[test]
 fn phase_b_sees_phase_a_resource_mutation() {
@@ -85,7 +85,7 @@ fn phase_b_sees_phase_a_resource_mutation() {
     assert_eq!(world.resource::<Counter>(), Some(&Counter(12)));
 }
 
-// 4 — mut system's emitted proposals apply at the phase's apply pass
+// Mut system's emitted proposals apply at the phase's apply pass
 
 #[test]
 fn mut_system_proposals_apply_at_phase_end() {
@@ -110,7 +110,7 @@ fn mut_system_proposals_apply_at_phase_end() {
     assert!(world.contains::<Marker>(entity));
 }
 
-// 5 — duplicate &mut R on the same phase panics at registration (D4)
+// Duplicate &mut R on the same phase panics at registration
 
 #[test]
 #[should_panic(expected = "already has a mutable system declaring &mut")]
@@ -127,7 +127,7 @@ fn duplicate_mut_registration_panics() {
     let _ = Phase::new("dup").with_mut_system(a).with_mut_system(b);
 }
 
-// 6 — read-only system reading a phase-locked resource panics (D14)
+// Read-only system reading a phase-locked resource panics
 
 #[test]
 #[should_panic(expected = "mutably borrowed by phase 'tick'")]
@@ -149,7 +149,7 @@ fn read_of_locked_resource_panics() {
         .step(&mut world);
 }
 
-// 7 — two-arity mut system
+// Two-arity mut system
 
 #[test]
 fn two_arity_mut_system() {
@@ -171,7 +171,7 @@ fn two_arity_mut_system() {
     assert_eq!(world.resource::<R2>(), Some(&R2(9)));
 }
 
-// 8 — four-arity mut system
+// Four-arity mut system
 
 #[test]
 fn four_arity_mut_system() {
@@ -199,7 +199,7 @@ fn four_arity_mut_system() {
     assert_eq!(world.resource::<R4>(), Some(&R4(4)));
 }
 
-// 9 — duplicate detection covers multi-arity overlap
+// Duplicate detection covers multi-arity overlap
 
 #[test]
 #[should_panic(expected = "already has a mutable system declaring &mut")]
@@ -212,7 +212,7 @@ fn multi_arity_overlap_panics() {
         .with_mut_system(second);
 }
 
-// 10 — World::resource_mut from outside the schedule
+// World::resource_mut from outside the schedule
 
 #[test]
 fn world_resource_mut_outside_schedule() {
@@ -225,7 +225,7 @@ fn world_resource_mut_outside_schedule() {
     assert_eq!(world.resource::<Counter>(), Some(&Counter(99)));
 }
 
-// 11 — Phase::step in isolation with a mut system
+// Phase::step in isolation with a mut system
 
 #[test]
 fn phase_step_in_isolation_with_mut_system() {
@@ -242,7 +242,7 @@ fn phase_step_in_isolation_with_mut_system() {
     assert_eq!(world.resource::<Counter>(), Some(&Counter(3)));
 }
 
-// 12 — missing-resource panic message (D15)
+// Missing-resource panic message
 
 #[test]
 #[should_panic(expected = "but no such resource is inserted on the world")]
@@ -260,7 +260,7 @@ fn missing_resource_panic_message() {
         .step(&mut world);
 }
 
-// 13 — consistency on mut-system panic: resource restored (D16, Site 1)
+// Consistency on mut-system panic: resource restored
 
 #[test]
 fn consistency_on_mut_system_panic() {
@@ -283,7 +283,7 @@ fn consistency_on_mut_system_panic() {
     );
 }
 
-// 14 — consistency on read-system panic: lock released (D16, Site 2)
+// Consistency on read-system panic: lock released
 
 #[test]
 fn consistency_on_read_system_panic_releases_lock() {

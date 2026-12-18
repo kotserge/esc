@@ -15,9 +15,7 @@ mod schedule;
 mod system;
 mod world;
 
-// The `prelude` below is the single source of truth for the public surface. Re-export it at the
-// crate root so `use esc::World;` and `use esc::prelude::*;` name exactly the same set — there is
-// no second list to drift out of sync (this is what once left `StepReport` prelude-only).
+// The crate root re-exports exactly the prelude, so there is no second list to drift.
 pub use crate::prelude::*;
 
 /// Re-exports the full public API for `use esc::prelude::*;`.

@@ -1,4 +1,4 @@
-//! Component-registration policy (feature 10).
+//! Component-registration policy.
 //!
 //! A component type must be registered before it is used in any way, and
 //! registration is per-world. An unregistered type is assumed not to exist in the
@@ -58,8 +58,7 @@ fn insert_unregistered_panics() {
     world.insert(e, Never);
 }
 
-// --- proposals targeting an unregistered type panic at apply (the proposal path
-//     can't name `C`, so the message is the TypeId variant) ---
+// --- proposals targeting an unregistered type panic at apply, naming the TypeId ---
 
 #[test]
 #[should_panic(expected = "unregistered component type")]

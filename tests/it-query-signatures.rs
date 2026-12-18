@@ -1,8 +1,7 @@
-//! Bitset-signature query coverage (feature 10, step 2).
+//! Bitset-signature query coverage.
 //!
-//! `with` / `without` filters now reduce to `u64` mask tests against each entity's
-//! component signature. These pin that the mask path returns the same entity sets the
-//! per-column probe did — including multi-`with`, mixed `with`/`without`, the
+//! `with` / `without` filters reduce to `u64` mask tests against each entity's
+//! component signature. These pin the entity sets the mask path returns — including multi-`with`, mixed `with`/`without`, the
 //! lenient handling of unregistered types — and that the 64-type signature cap is
 //! enforced on registration.
 
@@ -84,9 +83,7 @@ fn without_only_includes_componentless_entities() {
     );
 }
 
-// An unregistered type is assumed not to exist in the simulation, so any filter
-// (or read) that names it is a programming error and panics — it is not a silent
-// "matches nothing" / "no-op".
+// An unregistered type does not exist in the simulation: any filter or read naming it panics.
 
 #[test]
 #[should_panic(expected = "used before World::register")]

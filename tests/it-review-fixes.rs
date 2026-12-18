@@ -1,6 +1,5 @@
-//! Regression tests for the bugs and contract fixes from the idea-4 codebase review
-//! (`docs/idea/4-codebase-review/`): B1–B4, L2, L3, L4, and the P1 liveness guard.
-//! Each test is the review's repro sketch, asserting the *fixed* behavior.
+//! Regression tests for bugs and contract fixes found in a codebase review. Each test
+//! is the original repro, asserting the *fixed* behavior.
 
 use esc::prelude::*;
 
@@ -20,7 +19,7 @@ fn last_write_wins<C: Send + Sync + 'static>(_c: Option<&C>, changes: Changes<C>
     next
 }
 
-// --- B1: `added` / `changed` stay disjoint across phases within one tick ---
+// --- `added` / `changed` stay disjoint across phases within one tick ---
 
 #[test]
 fn added_then_set_again_in_a_later_phase_stays_added_only() {
@@ -131,7 +130,7 @@ fn changed_then_removed_then_reset_in_one_tick_stays_changed_only() {
     assert!(world.pending().removed::<Pos>().any(|id| id == e));
 }
 
-// --- B2 + L2: despawn proposals for non-live targets are dropped before events ---
+// --- Despawn proposals for non-live targets are dropped before events ---
 
 #[test]
 fn despawn_proposal_for_dead_entity_records_no_phantom_events() {
@@ -158,7 +157,7 @@ fn despawn_proposal_for_dead_entity_records_no_phantom_events() {
     assert_eq!(
         report.phase("p").unwrap().despawns(),
         0,
-        "the report counts entities actually despawned, not proposals (L2)"
+        "the report counts entities actually despawned, not proposals"
     );
 }
 
@@ -189,7 +188,7 @@ fn stale_despawn_proposal_does_not_borrow_the_recycled_occupants_signature() {
     assert!(world.pending().despawned().next().is_none());
 }
 
-// --- B3: a missing-resource panic must not lose other resources ---
+// --- A missing-resource panic must not lose other resources ---
 
 struct ResA(u32);
 struct ResB;
@@ -238,7 +237,7 @@ fn serial_multi_resource_take_validates_before_removing_any() {
     );
 }
 
-// --- B4: `World::insert` rejects stale ids instead of corrupting the occupant ---
+// --- `World::insert` rejects stale ids instead of corrupting the occupant ---
 
 #[test]
 #[should_panic(expected = "despawned or never-spawned entity")]
@@ -250,7 +249,7 @@ fn insert_with_stale_id_panics() {
     world.insert(e0, Pos(99, 99)); // must panic, not corrupt e1's storage
 }
 
-// --- L3: the missing-reducer panic fires before any mutation ---
+// --- The missing-reducer panic fires before any mutation ---
 
 #[test]
 fn missing_reducer_panics_before_despawns_or_writes_apply() {
@@ -285,7 +284,7 @@ fn missing_reducer_panics_before_despawns_or_writes_apply() {
     );
 }
 
-// --- L4: a reducer for a type the world never registered is a programming error ---
+// --- A reducer for a type the world never registered is a programming error ---
 
 #[test]
 #[should_panic(expected = "not registered on the world")]
@@ -299,7 +298,7 @@ fn reducer_for_unregistered_type_panics_at_step() {
     phase.step(&mut world);
 }
 
-// --- P1: event-sourced query candidates are filtered for liveness ---
+// --- Event-sourced query candidates are filtered for liveness ---
 
 #[test]
 fn event_query_skips_entities_despawned_after_the_event() {
@@ -337,7 +336,7 @@ fn event_query_skips_entities_despawned_after_the_event() {
     assert_eq!(added, vec![e2], "dead ids in the event set must not match");
 }
 
-// --- P9: spawn-proposal lifecycle events are intact after the no-collect rework ---
+// --- Spawn-proposal lifecycle events are intact after the no-collect rework ---
 
 #[test]
 fn spawn_proposal_records_spawned_and_tracked_added_events() {

@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Docs: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`
 - Format: `cargo fmt`
 
-Rust edition 2024. Production dependency: `rayon` (powers the work-stealing pool behind `Phase::parallel()` / `Phase::parallel_reduce()`; see `docs/migration/1-parallelism-regression/` for why it was adopted).
+Rust edition 2024. Production dependency: `rayon` (powers the work-stealing pool behind `Phase::parallel()` / `Phase::parallel_reduce()`).
 
 ## Architecture
 
@@ -37,7 +37,7 @@ Modules under `src/` are private; the public surface is the `pub use`s and the `
 - `schedule.rs` — `Schedule` is an ordered list of phases. `Schedule::step` calls `world.flush_events()` first, then runs each phase's `Phase::step` in registration order, returning a `StepReport`. Opt into telemetry with `Schedule::instrumented()` (per-phase + per-step wall-clock plus the apply-pass counts) and `Schedule::with_metric(producer)` (consumer-defined values computed from `&World` at the step boundary, read back type-keyed via `report.metric::<M>()`); `with_metric` implies `instrumented`. A schedule with neither runs the bare step path and returns an empty report.
 - `report.rs` — `PhaseReport` and `StepReport` (both public, fields closed) plus the `pub(crate)` metric type-erasure (`ErasedMetric`, `MetricFn`) backing `Schedule::with_metric`. Reports are a pure read channel; the cold (non-instrumented) path allocates nothing.
 - `resource.rs` — `Resource` trait (blanket impl for `Any + Send + Sync`) and `Resources` storage struct. Resources are world-level singletons keyed by `TypeId`.
-- `erased.rs` — type-erasure machinery: `AnyComponent`, `AnyResource`, `Erased<C, R>`, `ErasedReducer`, `ErasedChange`, plus the sealed `ErasedMutSystem` trait (with `take_resources` / `run_taken` / `put_back` split for Path-X parallel mut execution) and the `IntoErasedMutSystem` adapter that lets closures of arity 1–4 register as mut systems.
+- `erased.rs` — type-erasure machinery: `AnyComponent`, `AnyResource`, `Erased<C, R>`, `ErasedReducer`, `ErasedChange`, plus the sealed `ErasedMutSystem` trait (with `take_resources` / `run_taken` / `put_back` split for parallel mut execution) and the `IntoErasedMutSystem` adapter that lets closures of arity 1–4 register as mut systems.
 - `changelog.rs` — `pub(crate)` `ChangeLog` (double-buffered: `published` for previous-tick reads, `pending` for in-progress writes), `ChangeLogBuffer`, and `ComponentEvents` (the `added` / `changed` / `removed` sets, with `added` and `changed` maintained disjoint). `ChangeLogBuffer.per_component` is a `Vec<ComponentEvents>` indexed by `ComponentId`, grown a slot in both buffers at `register`. A despawn derives which tracked components an entity had from `signature & tracked_mask` (no separate per-entity index). Also exports the public `PendingEvents<'w>` wrapper returned by `World::pending()`.
 - `entity.rs`, `component.rs` — `EntityId` (opaque token, inner `u64` is `pub(crate)`, packing a recyclable index + generation); a blanket `Component` impl for any `Any + Send + Sync` (the trait is blanket, but a type still must be `register`ed on a world before use); the `pub(crate)` `ComponentId` (the dense per-world type id assigned by `World::register`, ≤ 64 per world) and `MAX_COMPONENTS`; the `ComponentChange<C>` enum; `Changes<C>` (the unordered-bag newtype for reducers, same shape as `Proposals`); and `ComponentBundle`, the builder (`ComponentBundle::new().with(component)`) consumed by `World::spawn` and `Proposal::spawn`.
 
@@ -49,4 +49,4 @@ Public API is re-exported from `esc::prelude::*`. Module paths (`esc::world::Wor
 
 ### API surface discipline
 
-When adding or changing user-facing types, follow the principle established in `docs/refactor/1-structure/`: if a user can build, observe, or consume an item through public constructors and methods, the internals stay closed. Variant fields, internal IDs, helper module names, and the type-erasure boxes are all closed today.
+When adding or changing user-facing types, follow this principle: if a user can build, observe, or consume an item through public constructors and methods, the internals stay closed. Variant fields, internal IDs, helper module names, and the type-erasure boxes are all closed today.

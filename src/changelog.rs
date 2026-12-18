@@ -36,7 +36,7 @@ impl ComponentEvents {
 /// One full snapshot of a tick's lifecycle events. The [`ChangeLog`] holds two of these:
 /// `published` (read by the bare API) and `pending` (being built this tick).
 ///
-/// `per_component` is indexed by `ComponentId` (feature 10, step 3): slot `id` holds
+/// `per_component` is indexed by `ComponentId`: slot `id` holds
 /// the events for the component with that id. Both buffers grow a slot whenever a
 /// component is registered (see [`ChangeLog::register_component`]), so the index space
 /// matches the world's columns exactly.
