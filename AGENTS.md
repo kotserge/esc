@@ -34,7 +34,7 @@ The public API is the crate root, which re-exports exactly `esc::prelude`; modul
 
 ## Commands
 
-- Full gate, before proposing a commit: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, `cargo test`
+- Full gate, before proposing a commit: `just check` (rustfmt, clippy and rustdoc, warnings denied) and `just test`
 - Single test: `cargo test --test it-conway-game-of-life blinker_oscillates_with_period_two`
 - Format: `cargo fmt`
 
