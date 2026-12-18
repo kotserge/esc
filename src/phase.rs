@@ -116,9 +116,8 @@ impl Phase {
     ///
     /// Rayon's pool amortizes thread cost across calls, but the per-call pool dispatch
     /// (queue insert + steal + result collect) still has a residual overhead. For very
-    /// light per-system workloads (microseconds per system), serial typically wins by
-    /// single-digit to ~30 %; see `benches/systems_fan_out.rs`. The break-even shifts in
-    /// the parallel direction as per-system work grows. Profile before opting in for
+    /// light per-system workloads (microseconds per system), serial typically wins. The
+    /// break-even shifts in the parallel direction as per-system work grows. Profile before opting in for
     /// tiny phases.
     #[must_use]
     pub fn parallel(mut self) -> Self {
@@ -136,8 +135,8 @@ impl Phase {
     ///
     /// The pool dispatch cost has to be amortized against per-group reducer work. With
     /// cheap reducers (e.g. `LastWriteWins` or single-arithmetic-op closures), serial
-    /// reduce typically wins because the per-group work is dominated by pool overhead;
-    /// see `benches/reduce_fan_out.rs`. `parallel_reduce` starts paying for itself
+    /// reduce typically wins because the per-group work is dominated by pool overhead.
+    /// `parallel_reduce` starts paying for itself
     /// somewhere around hundreds of microseconds of per-group reducer work, or once the
     /// group count is large enough that the parallel dispatch can keep all cores busy.
     /// Profile before opting in.

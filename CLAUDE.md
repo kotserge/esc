@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Docs: `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`
 - Format: `cargo fmt`
 
-Rust edition 2024. Production dependency: `rayon` (powers the work-stealing pool behind `Phase::parallel()` / `Phase::parallel_reduce()`; see `docs/migration/1-parallelism-regression/` for why it was adopted). Dev dependency: `criterion` (benchmark harness; see `benches/README.md`).
+Rust edition 2024. Production dependency: `rayon` (powers the work-stealing pool behind `Phase::parallel()` / `Phase::parallel_reduce()`; see `docs/migration/1-parallelism-regression/` for why it was adopted).
 
 ## Architecture
 
@@ -50,30 +50,3 @@ Public API is re-exported from `esc::prelude::*`. Module paths (`esc::world::Wor
 ### API surface discipline
 
 When adding or changing user-facing types, follow the principle established in `docs/refactor/1-structure/`: if a user can build, observe, or consume an item through public constructors and methods, the internals stay closed. Variant fields, internal IDs, helper module names, and the type-erasure boxes are all closed today.
-
-## Workflow
-
-Non-trivial work is planned in the open under `docs/`, one folder per task:
-
-```
-docs/<category>/<N>-<slug>/
-```
-
-`<category>` is one of `bug`, `feature`, `refactor`, `test`, `migration`, or `idea`; `<N>` numbers the task within its category (for example `docs/refactor/1-structure/`, `docs/migration/1-parallelism-regression/`, `docs/idea/1-world-snapshot/`).
-
-For the `bug` / `feature` / `refactor` / `test` categories, each task folder holds three Markdown files, written and reviewed in order:
-
-1. **`description.md`** — the task: the problem to solve or the items to address.
-2. **`research.md`** — analysis and open decisions, each with a recommendation. The user reviews and replies inline with `Note:` annotations before planning starts.
-3. **`plan.md`** — concrete, ordered implementation steps derived from the reviewed research. Each step is one commit and ends green under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc` (warnings denied), and `cargo test`.
-
-The `migration` category uses a four-file shape because migrations close out with empirical measurement:
-
-1. **`why.md`** — the observation that motivates the change (typically bench data, a recurring user complaint, or a discovered correctness gap).
-2. **`research.md`** — candidate solutions and the chosen direction.
-3. **`plan.md`** — implementation steps, same convention as above.
-4. **`results.md`** — post-implementation measurements that close the loop on `why.md`.
-
-The `idea` category holds shelved-but-captured directions: a single `description.md` per folder records the use case, the open design questions, and the reason it's shelved. Promote to `feature/N-<slug>/` (with full research + plan) when a concrete consumer motivates the work; otherwise it just sits in `idea/` as a known-known.
-
-Implementation follows the approved `plan.md`. When a decision changes after planning, append it to `research.md` and `plan.md` rather than rewriting them — see how `D10`–`D16` and steps 11–17 were added in `docs/refactor/1-structure/`.
