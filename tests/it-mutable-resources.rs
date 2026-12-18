@@ -1,3 +1,5 @@
+//! Mut systems with `&mut R` resources: mutation, arity, the phase lock, duplicate declarations and panic consistency.
+
 use esc::prelude::*;
 
 fn world() -> World {

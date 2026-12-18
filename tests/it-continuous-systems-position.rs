@@ -1,3 +1,5 @@
+//! A single system translating a position across steps.
+
 use esc::prelude::*;
 
 fn world() -> World {

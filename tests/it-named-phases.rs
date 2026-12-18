@@ -1,3 +1,5 @@
+//! Phases within a schedule: ordering, cross-phase visibility, per-phase reducers and direct `Phase::step`.
+
 use esc::prelude::*;
 
 fn world() -> World {

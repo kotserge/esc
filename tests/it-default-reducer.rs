@@ -1,3 +1,5 @@
+//! Default strategies: resolving proposals for types without a per-type reducer, and per-type reducers taking precedence.
+
 use esc::prelude::*;
 
 fn world() -> World {

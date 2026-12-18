@@ -1,3 +1,5 @@
+//! Conway's Game of Life on a periodic grid: the canonical end-to-end example.
+
 use esc::prelude::*;
 
 fn world() -> World {

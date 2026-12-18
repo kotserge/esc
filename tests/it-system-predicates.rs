@@ -1,3 +1,5 @@
+//! `SystemExt::when` predicates: gating, nesting, per-tick toggling and parallel phases.
+
 use esc::prelude::*;
 
 fn world() -> World {

@@ -1,3 +1,5 @@
+//! Lifecycle events: `added`, `changed`, `removed`, `spawned`, `despawned`, their tick windows and `pending()` reads.
+
 use esc::prelude::*;
 
 fn world() -> World {

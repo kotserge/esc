@@ -1,3 +1,5 @@
+//! `Phase::parallel` and `Phase::parallel_reduce`: equivalence with serial runs, the resource lock and panic recovery.
+
 use esc::prelude::*;
 
 fn world() -> World {

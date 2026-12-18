@@ -1,3 +1,5 @@
+//! Several systems proposing position deltas for the same entity, summed by one reducer.
+
 use esc::prelude::*;
 
 fn world() -> World {
