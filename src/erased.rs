@@ -219,6 +219,7 @@ macro_rules! impl_erased_mut {
     ($name:ident, $($R:ident $r:ident),+) => {
         pub(crate) struct $name<$($R,)+ F> {
             system: F,
+            // The marker tuple grows with the macro's arity (up to 4 resource types)
             #[allow(clippy::type_complexity)]
             _markers: PhantomData<fn() -> ($($R,)+)>,
         }

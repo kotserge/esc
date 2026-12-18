@@ -1,1 +1,4 @@
 /target
+
+# Agent instructions: AGENTS.md is tracked, CLAUDE.md is a local pointer to it
+CLAUDE.md

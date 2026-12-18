@@ -1,5 +1,6 @@
 //! Guards that the public surface is reachable from the **crate root**, not only the prelude.
 //! This test is a compile-time assertion: if any name below stops resolving at `esc::`, it fails to build.
+// The imports are the assertion; nothing uses them
 #![allow(unused_imports)]
 
 use esc::{
