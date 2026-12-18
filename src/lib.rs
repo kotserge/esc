@@ -4,7 +4,7 @@
 //!
 //! ### Components
 //!
-//! Components are plain Rust types. Any `Send + Sync + 'static` type is a component via a blanket impl — there is no derive macro and no trait to implement. Component types must, however, be [registered](#registration) on the world before they are used.
+//! Components are plain Rust types. Any `Send + Sync + 'static` type is a component via a blanket impl - there is no derive macro and no trait to implement. Component types must, however, be [registered](#registration) on the world before they are used.
 //!
 //! ```rust
 //! use esc::prelude::*;
@@ -33,22 +33,22 @@
 //! struct Position { x: i32, y: i32 }
 //! struct Velocity { x: i32, y: i32 }
 //!
-//! // Register directly…
+//! // Register directly...
 //! let mut world = World::new();
 //! world.register::<Position>();
 //! world.register::<Velocity>();
 //!
-//! // …or with the builder form:
+//! // ...or with the builder form:
 //! let world = World::new()
 //!     .with_component::<Position>()
 //!     .with_component::<Velocity>();
 //! ```
 //!
-//! Reading, writing, querying, or tracking a type that was never registered **panics** — an unregistered type is assumed not to exist in the simulation, so touching it is a programming error, not a silent "absent". A world holds at most 64 component types.
+//! Reading, writing, querying, or tracking a type that was never registered **panics** - an unregistered type is assumed not to exist in the simulation, so touching it is a programming error, not a silent "absent". A world holds at most 64 component types.
 //!
 //! ### Entities
 //!
-//! Entities are opaque ids returned by [`World::spawn`]. Components are attached at spawn time via a [`ComponentBundle`] — every component in the bundle must already be registered.
+//! Entities are opaque ids returned by [`World::spawn`]. Components are attached at spawn time via a [`ComponentBundle`] - every component in the bundle must already be registered.
 //!
 //! ```rust
 //! use esc::prelude::*;
@@ -133,11 +133,11 @@
 //! let _ = Proposal::despawn(entity_id);
 //! ```
 //!
-//! Proposals are returned in a [`Proposals`] bag — an unordered multiset newtype around `Vec<Proposal>`. The framework deliberately does not commit to any iteration order between systems' contributions; reducers must be commutative.
+//! Proposals are returned in a [`Proposals`] bag - an unordered multiset newtype around `Vec<Proposal>`. The framework deliberately does not commit to any iteration order between systems' contributions; reducers must be commutative.
 //!
 //! ### Reducers
 //!
-//! A reducer collapses every proposed change to one `(component, entity)` pair into the next value. The signature is `Fn(Option<&C>, Changes<C>) -> Option<C>` — returning `None` removes the component, `Some(v)` sets it.
+//! A reducer collapses every proposed change to one `(component, entity)` pair into the next value. The signature is `Fn(Option<&C>, Changes<C>) -> Option<C>` - returning `None` removes the component, `Some(v)` sets it.
 //!
 //! ```rust
 //! use esc::prelude::*;
@@ -281,7 +281,7 @@
 //!
 //! ### Default Strategies
 //!
-//! A [`Phase`] without a registered reducer for some component type panics when a proposal targets that type — unless a [`DefaultStrategy`] is set. The framework ships one strategy today: `LastWriteWins`.
+//! A [`Phase`] without a registered reducer for some component type panics when a proposal targets that type - unless a [`DefaultStrategy`] is set. The framework ships one strategy today: `LastWriteWins`.
 //!
 //! ```rust
 //! use esc::prelude::*;
@@ -355,7 +355,7 @@
 //!
 //! Predicates compose: `system.when(p1).when(p2)` runs the body only if both pass. The outer predicate is checked first.
 //!
-//! Predicates have no persistent state — they are `Fn(&World) -> bool` reads of the current world. For stateful gates (every N ticks, throttle, run-once), put the counter in a [`Resource`] advanced by a mutable system, then read it from the predicate.
+//! Predicates have no persistent state - they are `Fn(&World) -> bool` reads of the current world. For stateful gates (every N ticks, throttle, run-once), put the counter in a [`Resource`] advanced by a mutable system, then read it from the predicate.
 //!
 //! ### Parallel Execution
 //!
@@ -373,7 +373,7 @@
 //!     .parallel_reduce(); // fan reducer groups out across threads
 //! ```
 //!
-//! Under `.parallel()`, all systems in the phase — mut and read-only — run concurrently on rayon's work-stealing pool. Mutable resources are taken out of the world before fan-out and put back after join, including on panic. The framework gives no order guarantee between systems; reducers must be commutative.
+//! Under `.parallel()`, all systems in the phase - mut and read-only - run concurrently on rayon's work-stealing pool. Mutable resources are taken out of the world before fan-out and put back after join, including on panic. The framework gives no order guarantee between systems; reducers must be commutative.
 //!
 //! Under `.parallel_reduce()`, each `(component, entity)` reduction group runs on its own task. Useful when reducers are heavy or the world has many entities.
 //!
@@ -405,7 +405,7 @@
 //!     .with_tracked::<Position>()
 //!     .with_tracked::<Microbe>();
 //!
-//! // Previous tick (the common case — what changed last tick):
+//! // Previous tick (the common case - what changed last tick):
 //! for view in world.query().with::<Microbe>().changed::<Position>() {
 //!     let _ = view.id();
 //! }
@@ -422,7 +422,7 @@
 //!     let _ = entity;
 //! }
 //!
-//! // This tick so far (same-tick reactivity — what's already happened this Schedule::step):
+//! // This tick so far (same-tick reactivity - what's already happened this Schedule::step):
 //! for view in world.query().with::<Microbe>().pending().changed::<Position>() {
 //!     let _ = view.id();
 //! }
@@ -435,7 +435,7 @@
 //!
 //! - `added` and `changed` are **disjoint**: an entity that just got `C` this tick appears in `added`, not in `changed`. Iterate both to cover all upserts.
 //! - The previous-tick window is published at the start of every [`Schedule::step`]; direct callers of `phase.step(&mut world)` manage the boundary via [`World::flush_events`].
-//! - The two windows are disjoint by construction — `pending()` exposes the in-progress buffer, the bare reads expose the published one.
+//! - The two windows are disjoint by construction - `pending()` exposes the in-progress buffer, the bare reads expose the published one.
 //! - Direct out-of-`Phase::step` mutations on the world (e.g. `world.spawn(...)` between phases or during setup) are silent. Events describe the proposal pipeline's output, not arbitrary world mutations.
 //!
 //! This is enough to maintain a derived view of the world (spatial indices, per-faction counts, ordered tables) with cost proportional to the *change* in that view, not its size.
