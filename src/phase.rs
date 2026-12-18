@@ -20,11 +20,12 @@ use crate::{
     reducer::Reducer,
     report::PhaseReport,
     system::System,
-    world::World,
+    world::{GroupScratch, World, WriteKind},
 };
+use rayon::prelude::*;
 use std::{
     any::{Any, TypeId},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::Arc,
@@ -292,6 +293,31 @@ impl Phase {
             return PhaseReport::counts(0, 0, 0, 0);
         }
 
+        let batches = self.run_systems(world);
+        let Collected {
+            buckets,
+            spawns,
+            despawns,
+            proposals,
+        } = collect_proposals(world, batches);
+        let reduction = self.reduction(world);
+        reduction.validate_coverage(&buckets);
+
+        // Despawn before grouping: swap_remove shifts the dense slots grouping keys on.
+        let despawn_count = apply_despawns(world, despawns);
+        let grouped = group_changes(world, buckets);
+        let group_count = grouped.len();
+        let resolved = self.reduce(&reduction, world, grouped);
+        apply_resolved(world, resolved);
+        let spawn_count = apply_spawns(world, spawns);
+
+        PhaseReport::counts(proposals, spawn_count, despawn_count, group_count)
+    }
+
+    /// Runs every system against `world` under the phase's resource lock and returns their
+    /// proposals in registration order. The lock is released and every taken resource is
+    /// put back before a system's panic propagates.
+    fn run_systems(&self, world: &mut World) -> Vec<Proposals> {
         // A read-only phase declares no `&mut R`, so there is nothing to lock.
         if !self.mut_resources.is_empty() {
             world.lock_resources(&self.name, &self.mut_resources);
@@ -301,231 +327,69 @@ impl Phase {
             if self.parallel {
                 run_systems_parallel(&self.entries, world, &self.name)
             } else {
-                let mut batches: Vec<Proposals> = Vec::with_capacity(self.entries.len());
-                for entry in &self.entries {
-                    match entry {
-                        PhaseEntry::Read(system) => batches.push(system.run(world)),
-                        PhaseEntry::Mut(wrapper) => {
-                            let mut slot = wrapper.take_resources(world, &self.name);
-                            let inner = catch_unwind(AssertUnwindSafe(|| {
-                                wrapper.run_taken(&*world, slot.as_mut())
-                            }));
-                            wrapper.put_back(world, slot);
-                            match inner {
-                                Ok(proposals) => batches.push(proposals),
-                                Err(payload) => resume_unwind(payload),
-                            }
-                        }
-                    }
-                }
-                batches
+                run_systems_serial(&self.entries, world, &self.name)
             }
         }));
 
         world.unlock_resources();
+        result.unwrap_or_else(|payload| resume_unwind(payload))
+    }
 
-        let batches = match result {
-            Ok(b) => b,
-            Err(payload) => resume_unwind(payload),
-        };
-
-        // Bucket each Set/Remove by its column's `ComponentId`; an unregistered type panics.
-        let mut buckets: Vec<TypeBucket> = (0..world.columns.len())
-            .map(|_| TypeBucket::default())
-            .collect();
-        let mut spawns: Vec<ComponentBundle> = Vec::new();
-        let mut despawns: HashSet<EntityId> = HashSet::new();
-        let mut proposals = 0usize;
-
-        for batch in batches {
-            for Proposal(kind) in batch {
-                proposals += 1;
-                match kind {
-                    ProposalKind::Set {
-                        entity,
-                        type_id,
-                        type_name,
-                        value,
-                    } => {
-                        let id = world.require_component_id_named(type_id, type_name);
-                        let bucket = &mut buckets[id.index()];
-                        bucket.type_name = Some(type_name);
-                        bucket.changes.push((entity, ErasedChange::Set(value)));
-                    }
-                    ProposalKind::Remove {
-                        entity,
-                        type_id,
-                        type_name,
-                    } => {
-                        let id = world.require_component_id_named(type_id, type_name);
-                        let bucket = &mut buckets[id.index()];
-                        bucket.type_name = Some(type_name);
-                        bucket.changes.push((entity, ErasedChange::Remove));
-                    }
-                    ProposalKind::Spawn { bundle } => spawns.push(bundle),
-                    ProposalKind::Despawn { entity } => {
-                        despawns.insert(entity);
-                    }
-                }
-            }
-        }
-
-        // Index reducers by `ComponentId`; a reducer for an unregistered type panics.
-        let mut reducer_by_id: Vec<Option<&Arc<dyn ErasedReducer>>> =
-            vec![None; world.columns.len()];
+    /// This phase's reducers indexed by `world`'s `ComponentId`s, for one step.
+    ///
+    /// # Panics
+    /// Panics if a reducer targets a component type `world` never registered.
+    fn reduction(&self, world: &World) -> Reduction<'_> {
+        let mut by_id: Vec<Option<&Arc<dyn ErasedReducer>>> = vec![None; world.columns.len()];
         for (type_id, (type_name, reducer)) in &self.reducers {
-            match world.component_id(*type_id) {
-                Some(cid) => reducer_by_id[cid.index()] = Some(reducer),
-                None => panic!(
+            let Some(id) = world.component_id(*type_id) else {
+                panic!(
                     "phase '{}' carries a reducer for `{type_name}`, which is not registered \
                      on the world; register the component before driving the schedule",
                     self.name
-                ),
-            }
-        }
-
-        // Validate reducer coverage before any mutation, so this panic leaves the world as is.
-        if self.default_strategy.is_none() {
-            for (index, bucket) in buckets.iter().enumerate() {
-                if !bucket.changes.is_empty() && reducer_by_id[index].is_none() {
-                    missing_reducer_panic(
-                        &self.name,
-                        bucket
-                            .type_name
-                            .expect("a non-empty bucket carries its type name"),
-                    );
-                }
-            }
-        }
-
-        // Drop non-live targets: a stale id would record events from its index's new occupant.
-        despawns.retain(|entity| world.exists(*entity));
-
-        // Despawn before grouping (swap_remove shifts slots); events read the old signature.
-        for entity in &despawns {
-            world.record_despawn_events(*entity);
-        }
-        for entity in &despawns {
-            world.despawn(*entity);
-        }
-
-        // Group changes per (component, entity): updates by dense slot, adds by entity.
-        let mut scratch = std::mem::take(&mut world.scratch);
-        let mut grouped: Vec<Grouped> = Vec::new();
-
-        for (index, bucket) in buckets.into_iter().enumerate() {
-            if bucket.changes.is_empty() {
-                continue;
-            }
-            let id = ComponentId(index as u16);
-            let type_name = bucket
-                .type_name
-                .expect("a non-empty bucket carries its type name");
-            let column = world.columns[index].as_ref();
-            scratch.ensure(column.len());
-            let epoch = scratch.next_epoch();
-            let mut adds: HashMap<EntityId, usize> = HashMap::new();
-            for (entity, change) in bucket.changes {
-                match column.slot_of_erased(entity) {
-                    // A slot implies a live entity: despawn cleared dead entities' slots.
-                    Some(slot) => {
-                        if scratch.seen[slot] == epoch {
-                            grouped[scratch.group_at[slot] as usize]
-                                .changes
-                                .push(change);
-                        } else {
-                            scratch.seen[slot] = epoch;
-                            scratch.group_at[slot] = grouped.len() as u32;
-                            let mut changes = ErasedChanges::default();
-                            changes.push(change);
-                            grouped.push(Grouped {
-                                id,
-                                type_name,
-                                entity,
-                                was_update: true,
-                                changes,
-                            });
-                        }
-                    }
-                    None => {
-                        if !world.exists(entity) {
-                            continue; // Set/Remove to a despawned or never-existent entity.
-                        }
-                        match adds.get(&entity) {
-                            Some(&gi) => grouped[gi].changes.push(change),
-                            None => {
-                                adds.insert(entity, grouped.len());
-                                let mut changes = ErasedChanges::default();
-                                changes.push(change);
-                                grouped.push(Grouped {
-                                    id,
-                                    type_name,
-                                    entity,
-                                    was_update: false,
-                                    changes,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        world.scratch = scratch;
-
-        let groups = grouped.len();
-
-        let resolved: Vec<(ComponentId, EntityId, bool, Option<AnyComponent>)> =
-            if self.parallel_reduce {
-                run_reduce_parallel(
-                    grouped,
-                    world,
-                    &self.name,
-                    &reducer_by_id,
-                    self.default_strategy,
-                )
-            } else {
-                grouped
-                    .into_iter()
-                    .map(|g| {
-                        let current = world.raw_get_by_id(g.id, g.entity);
-                        let next = dispatch_reducer(
-                            g.id,
-                            g.type_name,
-                            g.changes,
-                            current,
-                            &self.name,
-                            &reducer_by_id,
-                            self.default_strategy,
-                        );
-                        (g.id, g.entity, g.was_update, next)
-                    })
-                    .collect()
+                );
             };
-
-        for (id, entity, was_update, next) in resolved {
-            match next {
-                Some(value) => {
-                    world.raw_insert_by_id(id, entity, value);
-                    // `was_update` is the pre-apply presence: update => changed, add => added.
-                    world.record_set_event_by_id(id, entity, was_update);
-                }
-                None => {
-                    // An add resolving to `None` never had a slot: nothing to remove, no event.
-                    if was_update {
-                        world.raw_remove_by_id(id, entity);
-                        world.record_remove_event_by_id(id, entity);
-                    }
-                }
-            }
+            by_id[id.index()] = Some(reducer);
         }
-        let spawn_count = spawns.len();
-        let despawn_count = despawns.len();
-        for bundle in spawns {
-            world.spawn_recorded(bundle);
+        Reduction {
+            phase_name: &self.name,
+            by_id,
+            default_strategy: self.default_strategy,
         }
-
-        PhaseReport::counts(proposals, spawn_count, despawn_count, groups)
     }
+
+    /// Reduces every group, on rayon's pool when [`parallel_reduce`](Self::parallel_reduce)
+    /// is set; the order of the result is unspecified. Under `parallel_reduce` the first
+    /// panic is re-raised after every group has finished.
+    fn reduce(
+        &self,
+        reduction: &Reduction<'_>,
+        world: &World,
+        grouped: Vec<Grouped>,
+    ) -> Vec<Resolved> {
+        if !self.parallel_reduce {
+            return grouped
+                .into_iter()
+                .map(|group| reduction.resolve(world, group))
+                .collect();
+        }
+
+        let results = grouped
+            .into_par_iter()
+            .map(|group| catch_unwind(AssertUnwindSafe(|| reduction.resolve(world, group))))
+            .collect();
+        collect_or_resume_first_panic(results)
+    }
+}
+
+/// One step's proposals, sorted by kind.
+struct Collected {
+    /// `Set` and `Remove` changes, one bucket per registered component type.
+    buckets: Vec<TypeBucket>,
+    spawns: Vec<ComponentBundle>,
+    despawns: HashSet<EntityId>,
+    /// The number of proposals of every kind.
+    proposals: usize,
 }
 
 /// A component type's collected `Set`/`Remove` changes for a step, bucketed by
@@ -537,21 +401,115 @@ struct TypeBucket {
     changes: Vec<(EntityId, ErasedChange)>,
 }
 
-/// One reduction group: every change for a single `(component, entity)` this step, with
-/// `was_update` recording whether the entity already held the component (its dense slot
-/// existed - an update) or is gaining it (an add). The reducer's pre-apply presence, and
-/// thus the added-vs-changed lifecycle split, follows from this flag.
+impl TypeBucket {
+    /// Appends `change` for `entity` and stamps the bucket's type name.
+    fn push(&mut self, type_name: &'static str, entity: EntityId, change: ErasedChange) {
+        self.type_name = Some(type_name);
+        self.changes.push((entity, change));
+    }
+}
+
+/// One reduction group: every change for a single `(component, entity)` this step. `kind`
+/// says whether the entity already held the component, which decides the added-vs-changed
+/// lifecycle split.
 struct Grouped {
     id: ComponentId,
     type_name: &'static str,
     entity: EntityId,
-    was_update: bool,
+    kind: WriteKind,
     changes: ErasedChanges,
 }
 
+impl Grouped {
+    /// A group holding its first change.
+    fn new(
+        id: ComponentId,
+        type_name: &'static str,
+        entity: EntityId,
+        kind: WriteKind,
+        change: ErasedChange,
+    ) -> Self {
+        let mut changes = ErasedChanges::default();
+        changes.push(change);
+        Self {
+            id,
+            type_name,
+            entity,
+            kind,
+            changes,
+        }
+    }
+}
+
+/// A group's reduced next value, `None` meaning absent, ready to apply.
+struct Resolved {
+    id: ComponentId,
+    entity: EntityId,
+    kind: WriteKind,
+    next: Option<AnyComponent>,
+}
+
+/// A phase's reducers indexed by `ComponentId`, with its default strategy, for one step.
+struct Reduction<'a> {
+    phase_name: &'a str,
+    by_id: Vec<Option<&'a Arc<dyn ErasedReducer>>>,
+    default_strategy: Option<DefaultStrategy>,
+}
+
+impl Reduction<'_> {
+    /// Checks that every bucket with changes has a reducer or a default strategy to go to.
+    ///
+    /// # Panics
+    /// Panics, naming the phase and the type, if a bucket with changes has neither.
+    fn validate_coverage(&self, buckets: &[TypeBucket]) {
+        if self.default_strategy.is_some() {
+            return;
+        }
+        for (bucket, reducer) in buckets.iter().zip(&self.by_id) {
+            if bucket.changes.is_empty() || reducer.is_some() {
+                continue;
+            }
+            missing_reducer_panic(
+                self.phase_name,
+                bucket
+                    .type_name
+                    .expect("a non-empty bucket carries its type name"),
+            );
+        }
+    }
+
+    /// Reduces `group` against its current value in `world`, with the type's reducer or,
+    /// failing that, the default strategy.
+    ///
+    /// # Panics
+    /// Panics if neither exists; [`validate_coverage`](Self::validate_coverage) rules this
+    /// out before any mutation.
+    fn resolve(&self, world: &World, group: Grouped) -> Resolved {
+        let Grouped {
+            id,
+            type_name,
+            entity,
+            kind,
+            changes,
+        } = group;
+        let current = world.raw_get_by_id(id, entity);
+        let next = match (self.by_id[id.index()], self.default_strategy) {
+            (Some(reducer), _) => reducer.reduce(current, changes),
+            (None, Some(strategy)) => strategy.reduce(current, changes),
+            (None, None) => missing_reducer_panic(self.phase_name, type_name),
+        };
+        Resolved {
+            id,
+            entity,
+            kind,
+            next,
+        }
+    }
+}
+
 /// The no-reducer-no-default panic, naming the phase and the component type. Raised by
-/// the pre-apply validation in [`Phase::step`]; kept as a defensive fallback in
-/// [`dispatch_reducer`] for the same condition.
+/// [`Reduction::validate_coverage`]; [`Reduction::resolve`] keeps it as a fallback for the
+/// same condition.
 fn missing_reducer_panic(phase_name: &str, type_name: &str) -> ! {
     panic!(
         "phase '{phase_name}' has no reducer registered for `{type_name}` \
@@ -559,26 +517,30 @@ fn missing_reducer_panic(phase_name: &str, type_name: &str) -> ! {
     )
 }
 
-/// Reduces one group from its accumulated `changes` and pre-fetched `current`: picks the
-/// id-indexed reducer (falling back to the phase's default strategy), panicking and naming
-/// `type_name` when neither exists (unreachable in practice - `Phase::step` validates
-/// coverage before applying anything). Used by both the serial and parallel reduce paths.
-fn dispatch_reducer(
-    id: ComponentId,
-    type_name: &'static str,
-    changes: ErasedChanges,
-    current: Option<&(dyn Any + Send + Sync)>,
+/// Runs `entries` one after another, returning their proposals in registration order.
+fn run_systems_serial(
+    entries: &[PhaseEntry],
+    world: &mut World,
     phase_name: &str,
-    reducer_by_id: &[Option<&Arc<dyn ErasedReducer>>],
-    default_strategy: Option<DefaultStrategy>,
-) -> Option<AnyComponent> {
-    match reducer_by_id[id.index()] {
-        Some(reducer) => reducer.reduce(current, changes),
-        None => match default_strategy {
-            Some(strategy) => strategy.reduce(current, changes),
-            None => missing_reducer_panic(phase_name, type_name),
-        },
-    }
+) -> Vec<Proposals> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            PhaseEntry::Read(system) => system.run(world),
+            PhaseEntry::Mut(system) => run_mut_system(system.as_ref(), world, phase_name),
+        })
+        .collect()
+}
+
+/// Takes `system`'s declared resources out of `world`, runs it, and puts them back, also
+/// when the system panics; the panic then propagates.
+fn run_mut_system(system: &dyn ErasedMutSystem, world: &mut World, phase_name: &str) -> Proposals {
+    let mut taken = system.take_resources(world, phase_name);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        system.run_taken(&*world, taken.as_mut())
+    }));
+    system.put_back(world, taken);
+    result.unwrap_or_else(|payload| resume_unwind(payload))
 }
 
 /// Drains a parallel join's results: collects every `Ok` in order, keeps the first `Err`, and
@@ -610,8 +572,6 @@ fn run_systems_parallel(
     world: &mut World,
     phase_name: &str,
 ) -> Vec<Proposals> {
-    use rayon::prelude::*;
-
     // Take one system at a time so a panic mid-take can put back what was already taken.
     let mut slots: Vec<Option<Box<dyn Any + Send>>> = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -659,40 +619,161 @@ fn run_systems_parallel(
     collect_or_resume_first_panic(results)
 }
 
-/// Reduces `grouped` concurrently via rayon's work-stealing pool. One task per group;
-/// returns the resolved values in arbitrary order (apply does not depend on order).
-/// Each task reads its `current` from the shared `&World` (immutable column access).
-/// Re-raises the first panic after the join.
-fn run_reduce_parallel(
-    grouped: Vec<Grouped>,
+/// Sorts the systems' proposals: `Set` and `Remove` into per-type buckets, spawns and
+/// despawns aside.
+///
+/// # Panics
+/// Panics if a `Set` or `Remove` names a component type `world` never registered.
+fn collect_proposals(world: &World, batches: Vec<Proposals>) -> Collected {
+    let mut collected = Collected {
+        buckets: (0..world.columns.len())
+            .map(|_| TypeBucket::default())
+            .collect(),
+        spawns: Vec::new(),
+        despawns: HashSet::new(),
+        proposals: 0,
+    };
+    for Proposal(kind) in batches.into_iter().flatten() {
+        collected.proposals += 1;
+        match kind {
+            ProposalKind::Set {
+                entity,
+                type_id,
+                type_name,
+                value,
+            } => {
+                let id = world.require_component_id_named(type_id, type_name);
+                collected.buckets[id.index()].push(type_name, entity, ErasedChange::Set(value));
+            }
+            ProposalKind::Remove {
+                entity,
+                type_id,
+                type_name,
+            } => {
+                let id = world.require_component_id_named(type_id, type_name);
+                collected.buckets[id.index()].push(type_name, entity, ErasedChange::Remove);
+            }
+            ProposalKind::Spawn { bundle } => collected.spawns.push(bundle),
+            ProposalKind::Despawn { entity } => {
+                collected.despawns.insert(entity);
+            }
+        }
+    }
+    collected
+}
+
+/// Despawns every live entity in `despawns`, recording its lifecycle events, and returns
+/// how many there were.
+fn apply_despawns(world: &mut World, mut despawns: HashSet<EntityId>) -> usize {
+    // Drop non-live targets: a stale id would record events from its index's new occupant.
+    despawns.retain(|entity| world.exists(*entity));
+    for entity in &despawns {
+        world.record_despawn_events(*entity);
+        world.despawn(*entity);
+    }
+    despawns.len()
+}
+
+/// Groups every bucket's changes per `(component, entity)`, using the world's persistent
+/// grouping scratch.
+fn group_changes(world: &mut World, buckets: Vec<TypeBucket>) -> Vec<Grouped> {
+    let mut scratch = std::mem::take(&mut world.scratch);
+    let mut grouped = Vec::new();
+    for (index, bucket) in buckets.into_iter().enumerate() {
+        if bucket.changes.is_empty() {
+            continue;
+        }
+        group_bucket(
+            world,
+            &mut scratch,
+            ComponentId(index as u16),
+            bucket,
+            &mut grouped,
+        );
+    }
+    world.scratch = scratch;
+    grouped
+}
+
+/// Groups one component type's changes per entity into `grouped`: an entity that holds the
+/// component (an update) is keyed by its dense slot through `scratch`, one gaining it (an
+/// add) by its id. Changes to entities that are not live are dropped.
+fn group_bucket(
     world: &World,
-    phase_name: &str,
-    reducer_by_id: &[Option<&Arc<dyn ErasedReducer>>],
-    default_strategy: Option<DefaultStrategy>,
-) -> Vec<(ComponentId, EntityId, bool, Option<AnyComponent>)> {
-    use rayon::prelude::*;
+    scratch: &mut GroupScratch,
+    id: ComponentId,
+    bucket: TypeBucket,
+    grouped: &mut Vec<Grouped>,
+) {
+    let type_name = bucket
+        .type_name
+        .expect("a non-empty bucket carries its type name");
+    let column = world.columns[id.index()].as_ref();
+    scratch.start_bucket(column.len());
+    let mut adds: HashMap<EntityId, usize> = HashMap::new();
 
-    type ReduceResult = (ComponentId, EntityId, bool, Option<AnyComponent>);
-    let results: Vec<Result<ReduceResult, Box<dyn Any + Send>>> = grouped
-        .into_par_iter()
-        .map(|g| {
-            catch_unwind(AssertUnwindSafe(|| {
-                let current = world.raw_get_by_id(g.id, g.entity);
-                let resolved = dispatch_reducer(
-                    g.id,
-                    g.type_name,
-                    g.changes,
-                    current,
-                    phase_name,
-                    reducer_by_id,
-                    default_strategy,
-                );
-                (g.id, g.entity, g.was_update, resolved)
-            }))
-        })
-        .collect();
+    for (entity, change) in bucket.changes {
+        let next = grouped.len();
+        let (existing, kind) = match column.slot_of_erased(entity) {
+            // A slot implies a live entity: despawn cleared dead entities' slots.
+            Some(slot) => (scratch.group_of(slot, next), WriteKind::Update),
+            None if !world.exists(entity) => continue,
+            None => (group_of_add(&mut adds, entity, next), WriteKind::Add),
+        };
+        match existing {
+            Some(index) => grouped[index].changes.push(change),
+            None => grouped.push(Grouped::new(id, type_name, entity, kind, change)),
+        }
+    }
+}
 
-    collect_or_resume_first_panic(results)
+/// The group index of `entity`'s add, or `None` the first time, which then records `next`
+/// as its group.
+fn group_of_add(
+    adds: &mut HashMap<EntityId, usize>,
+    entity: EntityId,
+    next: usize,
+) -> Option<usize> {
+    match adds.entry(entity) {
+        Entry::Occupied(group) => Some(*group.get()),
+        Entry::Vacant(group) => {
+            group.insert(next);
+            None
+        }
+    }
+}
+
+/// Writes every resolved value into `world` and records its lifecycle event.
+fn apply_resolved(world: &mut World, resolved: Vec<Resolved>) {
+    for Resolved {
+        id,
+        entity,
+        kind,
+        next,
+    } in resolved
+    {
+        match (next, kind) {
+            (Some(value), _) => {
+                world.raw_insert_by_id(id, entity, value);
+                world.record_set_event_by_id(id, entity, kind);
+            }
+            (None, WriteKind::Update) => {
+                world.raw_remove_by_id(id, entity);
+                world.record_remove_event_by_id(id, entity);
+            }
+            // An add resolving to `None` never had a slot: nothing to remove, no event.
+            (None, WriteKind::Add) => {}
+        }
+    }
+}
+
+/// Spawns every bundle, recording its lifecycle events, and returns how many there were.
+fn apply_spawns(world: &mut World, spawns: Vec<ComponentBundle>) -> usize {
+    let count = spawns.len();
+    for bundle in spawns {
+        world.spawn_recorded(bundle);
+    }
+    count
 }
 
 impl fmt::Debug for Phase {

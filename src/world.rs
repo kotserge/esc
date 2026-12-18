@@ -73,32 +73,47 @@ pub struct World {
 /// largest column ever touched and are reused.
 #[derive(Default)]
 pub(crate) struct GroupScratch {
-    pub(crate) seen: Vec<u32>,
-    pub(crate) group_at: Vec<u32>,
+    seen: Vec<u32>,
+    group_at: Vec<u32>,
     epoch: u32,
 }
 
 impl GroupScratch {
-    /// Grows the scratch to cover `len` slots. Newly added slots read as epoch `0`,
-    /// which [`next_epoch`](Self::next_epoch) never returns - they are simply unseen.
-    pub(crate) fn ensure(&mut self, len: usize) {
+    /// Starts grouping a bucket over a column of `len` slots: grows the scratch to cover
+    /// them and starts a new epoch, so every slot reads as unseen. Newly grown slots hold
+    /// epoch `0`, which is never current; on `u32` wrap-around the `seen` stamps are zeroed
+    /// once, so a stale stamp never matches a reissued epoch.
+    pub(crate) fn start_bucket(&mut self, len: usize) {
         if self.seen.len() < len {
             self.seen.resize(len, 0);
             self.group_at.resize(len, 0);
         }
-    }
-
-    /// Starts a new bucket epoch and returns it. On `u32` wrap-around the `seen`
-    /// stamps are zeroed once so stale entries from the previous cycle can never
-    /// collide with a reissued epoch.
-    pub(crate) fn next_epoch(&mut self) -> u32 {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
             self.seen.fill(0);
             self.epoch = 1;
         }
-        self.epoch
     }
+
+    /// The group index of `slot` in the current bucket, or `None` the first time `slot`
+    /// is seen in it, which then records `next` as its group.
+    pub(crate) fn group_of(&mut self, slot: usize, next: usize) -> Option<usize> {
+        if self.seen[slot] == self.epoch {
+            return Some(self.group_at[slot] as usize);
+        }
+        self.seen[slot] = self.epoch;
+        self.group_at[slot] = next as u32;
+        None
+    }
+}
+
+/// Whether an apply-pass write targets a component the entity already holds.
+#[derive(Clone, Copy)]
+pub(crate) enum WriteKind {
+    /// The entity is gaining the component: a `(None -> Some)` transition records `added`.
+    Add,
+    /// The entity already holds the component: `(Some -> Some)` records `changed`.
+    Update,
 }
 
 impl World {
@@ -638,9 +653,9 @@ impl World {
     }
 
     /// Records a single `(component, entity)` transition produced by the apply step, by
-    /// [`ComponentId`]. `was_present` is the component's presence on `entity` *before* the
-    /// apply mutation; `false` writes to `added`, `true` writes to `changed`. No-op for
-    /// untracked types.
+    /// [`ComponentId`]. `kind` is the component's presence on `entity` *before* the apply
+    /// mutation: [`WriteKind::Add`] writes to `added`, [`WriteKind::Update`] to `changed`.
+    /// No-op for untracked types.
     ///
     /// `added` and `changed` are kept disjoint over the whole tick window, not just one
     /// phase: an entity that gained the component in an earlier phase of this tick and is
@@ -652,18 +667,20 @@ impl World {
         &mut self,
         id: ComponentId,
         entity: EntityId,
-        was_present: bool,
+        kind: WriteKind,
     ) {
         if !self.is_tracked(id) {
             return;
         }
         let events = &mut self.change_log.pending.per_component[id.index()];
-        if was_present {
-            if !events.added.contains(&entity) {
+        match kind {
+            WriteKind::Update if !events.added.contains(&entity) => {
                 events.changed.insert(entity);
             }
-        } else if !events.changed.contains(&entity) {
-            events.added.insert(entity);
+            WriteKind::Add if !events.changed.contains(&entity) => {
+                events.added.insert(entity);
+            }
+            WriteKind::Update | WriteKind::Add => {}
         }
     }
 
