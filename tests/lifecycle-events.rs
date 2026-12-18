@@ -735,3 +735,248 @@ fn track_after_spawn_emits_removed_event_for_existing_entity() {
          Position before tracking was enabled"
     );
 }
+
+// `added` and `changed` stay disjoint across phases within one tick
+#[test]
+fn added_then_set_again_in_a_later_phase_stays_added_only() {
+    let mut world = world().with_tracked::<Position>();
+    let e = world.spawn(ComponentBundle::new());
+
+    let set_a = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
+    let set_b = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(2, 2))]);
+    let schedule = Schedule::new()
+        .with_phase(
+            Phase::new("a")
+                .with_reducer(lww_position)
+                .with_system(set_a),
+        )
+        .with_phase(
+            Phase::new("b")
+                .with_reducer(lww_position)
+                .with_system(set_b),
+        );
+
+    schedule.step(&mut world);
+
+    let added: Vec<_> = world
+        .query()
+        .pending()
+        .added::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    let changed: Vec<_> = world
+        .query()
+        .pending()
+        .changed::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    assert_eq!(
+        added,
+        vec![e],
+        "the entity gained Position this tick: added"
+    );
+    assert!(
+        changed.is_empty(),
+        "a same-tick re-set must not also mark it changed"
+    );
+
+    // The published window after the flush is disjoint too.
+    schedule.step(&mut world);
+    let added: Vec<_> = world
+        .query()
+        .added::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    let changed: Vec<_> = world
+        .query()
+        .changed::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    assert!(added.contains(&e));
+    assert!(!changed.contains(&e));
+}
+
+#[test]
+fn changed_then_removed_then_reset_in_one_tick_stays_changed_only() {
+    let mut world = world().with_tracked::<Position>();
+    let e = world.spawn(ComponentBundle::new().with(Position(0, 0)));
+
+    let set_a = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(1, 1))]);
+    let remove_b = move |_w: &World| Proposals::from_iter([Proposal::remove::<Position>(e)]);
+    let set_c = move |_w: &World| Proposals::from_iter([Proposal::set(e, Position(2, 2))]);
+    let schedule = Schedule::new()
+        .with_phase(
+            Phase::new("a")
+                .with_reducer(lww_position)
+                .with_system(set_a),
+        )
+        .with_phase(
+            Phase::new("b")
+                .with_reducer(lww_position)
+                .with_system(remove_b),
+        )
+        .with_phase(
+            Phase::new("c")
+                .with_reducer(lww_position)
+                .with_system(set_c),
+        );
+
+    schedule.step(&mut world);
+
+    let added: Vec<_> = world
+        .query()
+        .pending()
+        .added::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    let changed: Vec<_> = world
+        .query()
+        .pending()
+        .changed::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    assert!(
+        added.is_empty(),
+        "the entity had Position before the tick: never added"
+    );
+    assert_eq!(changed, vec![e]);
+    // The transient loss stays visible to `removed` readers (documented overlap).
+    assert!(world.pending().removed::<Position>().any(|id| id == e));
+}
+
+// Despawn proposals for non-live targets are dropped before events
+#[test]
+fn despawn_proposal_for_dead_entity_records_no_phantom_events() {
+    let mut world = world().with_tracked::<Position>();
+    let dead = world.spawn(ComponentBundle::new().with(Position(0, 0)));
+    world.despawn(dead); // dead before the tick starts
+
+    let propose = move |_w: &World| Proposals::from_iter([Proposal::despawn(dead)]);
+    let schedule = Schedule::new().instrumented().with_phase(
+        Phase::new("p")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(propose),
+    );
+    let report = schedule.step(&mut world);
+
+    assert!(
+        world.pending().despawned().next().is_none(),
+        "a no-op despawn must not publish a despawned event"
+    );
+    assert!(
+        world.pending().removed::<Position>().next().is_none(),
+        "a no-op despawn must not publish removed events"
+    );
+    assert_eq!(
+        report.phase("p").unwrap().despawns(),
+        0,
+        "the report counts entities actually despawned, not proposals"
+    );
+}
+
+#[test]
+fn stale_despawn_proposal_does_not_borrow_the_recycled_occupants_signature() {
+    let mut world = world().with_tracked::<Position>();
+    let stale = world.spawn(ComponentBundle::new().with(Position(0, 0)));
+    world.despawn(stale);
+    // Reuses the index with a bumped generation and holds tracked Position.
+    let occupant = world.spawn(ComponentBundle::new().with(Position(9, 9)));
+
+    let propose = move |_w: &World| Proposals::from_iter([Proposal::despawn(stale)]);
+    let schedule = Schedule::new().with_phase(
+        Phase::new("p")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(propose),
+    );
+    schedule.step(&mut world);
+
+    assert!(
+        world.exists(occupant),
+        "the live occupant must be untouched"
+    );
+    assert!(
+        world.pending().removed::<Position>().next().is_none(),
+        "no phantom removed events derived from the occupant's signature"
+    );
+    assert!(world.pending().despawned().next().is_none());
+}
+
+// Event-sourced query candidates are filtered for liveness
+#[test]
+fn event_query_skips_entities_despawned_after_the_event() {
+    let mut world = world().with_tracked::<Position>();
+    let e1 = world.spawn(ComponentBundle::new());
+    let e2 = world.spawn(ComponentBundle::new());
+
+    let set_both = move |_w: &World| {
+        Proposals::from_iter([
+            Proposal::set(e1, Position(1, 1)),
+            Proposal::set(e2, Position(2, 2)),
+        ])
+    };
+    let schedule = Schedule::new().with_phase(
+        Phase::new("p")
+            .with_reducer(lww_position)
+            .with_system(set_both),
+    );
+    schedule.step(&mut world); // records `added` for both
+    world.flush_events(); // publish
+
+    let added: Vec<_> = world
+        .query()
+        .added::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    assert_eq!(added.len(), 2);
+
+    // Despawn one after the events were published; the event set still holds its id.
+    world.despawn(e1);
+    let added: Vec<_> = world
+        .query()
+        .added::<Position>()
+        .into_iter()
+        .map(|v| v.id())
+        .collect();
+    assert_eq!(added, vec![e2], "dead ids in the event set must not match");
+}
+
+// A spawn proposal records `spawned` and `added` for its tracked components
+#[test]
+fn spawn_proposal_records_spawned_and_tracked_added_events() {
+    let mut world = world().with_tracked::<Position>();
+
+    let spawn = |_w: &World| {
+        Proposals::from_iter([Proposal::spawn(
+            ComponentBundle::new()
+                .with(Position(1, 1))
+                .with(Velocity(0, 0)),
+        )])
+    };
+    let schedule = Schedule::new().with_phase(
+        Phase::new("p")
+            .with_default_strategy(DefaultStrategy::LastWriteWins)
+            .with_system(spawn),
+    );
+    schedule.step(&mut world);
+
+    let spawned: Vec<_> = world.pending().spawned().collect();
+    assert_eq!(spawned.len(), 1);
+    let newborn = spawned[0];
+    assert!(
+        world
+            .query()
+            .pending()
+            .added::<Position>()
+            .into_iter()
+            .any(|v| v.id() == newborn),
+        "tracked bundle component must record an added event"
+    );
+    assert_eq!(world.get::<Velocity>(newborn), Some(&Velocity(0, 0)));
+}

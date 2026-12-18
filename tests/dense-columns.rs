@@ -288,3 +288,13 @@ fn double_despawn_is_a_noop_and_does_not_corrupt_reuse() {
     assert_eq!(world.get::<Position>(c), Some(&Position(3)));
     assert_eq!(world.entities().count(), 2);
 }
+
+#[test]
+#[should_panic(expected = "despawned or never-spawned entity")]
+fn insert_with_stale_id_panics() {
+    let mut world = world();
+    let e0 = world.spawn(ComponentBundle::new().with(Position(0)));
+    world.despawn(e0);
+    let _e1 = world.spawn(ComponentBundle::new().with(Position(1))); // index reuse
+    world.insert(e0, Position(99)); // must panic, not corrupt e1's storage
+}

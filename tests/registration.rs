@@ -119,3 +119,20 @@ fn registration_is_per_world() {
     let e = b.spawn(ComponentBundle::new());
     let _ = b.get::<Registered>(e); // panics: `Registered` is unknown to world `b`
 }
+
+// --- a reducer for an unregistered type panics at step ---
+
+fn drop_never(_current: Option<&Never>, _changes: Changes<Never>) -> Option<Never> {
+    None
+}
+
+#[test]
+#[should_panic(expected = "not registered on the world")]
+fn reducer_for_unregistered_type_panics_at_step() {
+    let mut world = world();
+    world.spawn(ComponentBundle::new().with(Registered(0)));
+    let phase = Phase::new("p")
+        .with_reducer(drop_never)
+        .with_system(|_w: &World| Proposals::new());
+    phase.step(&mut world);
+}

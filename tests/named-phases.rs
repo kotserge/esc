@@ -232,3 +232,38 @@ fn phase_step_can_be_called_without_a_schedule() {
 
     assert_eq!(world.get::<Value>(entity), Some(&Value(42)));
 }
+
+// The missing-reducer panic fires before any despawn or write applies
+#[test]
+fn missing_reducer_panics_before_despawns_or_writes_apply() {
+    let mut world = world();
+    let e = world.spawn(ComponentBundle::new().with(Value(0)));
+    let victim = world.spawn(ComponentBundle::new());
+
+    // Value has a reducer; Marker does not, and there is no default strategy.
+    let propose = move |_w: &World| {
+        Proposals::from_iter([
+            Proposal::set(e, Value(5)),
+            Proposal::set(e, Marker),
+            Proposal::despawn(victim),
+        ])
+    };
+    let phase = Phase::new("p").with_reducer(sum_sets).with_system(propose);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        phase.step(&mut world);
+    }));
+    assert!(
+        result.is_err(),
+        "Marker has no reducer and no default: panic"
+    );
+    assert_eq!(
+        world.get::<Value>(e),
+        Some(&Value(0)),
+        "no component write may have been applied"
+    );
+    assert!(
+        world.exists(victim),
+        "no despawn may have been applied before the panic"
+    );
+}

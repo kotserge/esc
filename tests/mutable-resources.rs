@@ -321,3 +321,48 @@ fn consistency_on_read_system_panic_releases_lock() {
         .step(&mut world);
     assert_eq!(world.resource::<R2>(), Some(&R2(99)));
 }
+
+// A missing-resource panic restores every resource already taken
+#[test]
+fn parallel_phase_missing_resource_panic_restores_taken_resources() {
+    let mut world = world().with_resource(R1(7));
+    // R2 is never inserted.
+    let use_r1 = |_w: &World, r1: &mut R1| {
+        r1.0 += 1;
+        Proposals::new()
+    };
+    let use_r2 = |_w: &World, _r2: &mut R2| Proposals::new();
+    let phase = Phase::new("par")
+        .parallel()
+        .with_default_strategy(DefaultStrategy::LastWriteWins)
+        .with_mut_system(use_r1)
+        .with_mut_system(use_r2);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        phase.step(&mut world);
+    }));
+    assert!(result.is_err(), "the missing R2 must still panic");
+    assert!(
+        world.resource::<R1>().is_some(),
+        "R1 was taken for the first system and must be back on the world"
+    );
+}
+
+#[test]
+fn serial_multi_resource_take_validates_before_removing_any() {
+    let mut world = world().with_resource(R1(7));
+    // One system declaring both; R2 missing. A partial take would lose R1.
+    let use_both = |_w: &World, _r1: &mut R1, _r2: &mut R2| Proposals::new();
+    let phase = Phase::new("serial")
+        .with_default_strategy(DefaultStrategy::LastWriteWins)
+        .with_mut_system(use_both);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        phase.step(&mut world);
+    }));
+    assert!(result.is_err());
+    assert!(
+        world.resource::<R1>().is_some(),
+        "validation must run before any resource is removed"
+    );
+}
