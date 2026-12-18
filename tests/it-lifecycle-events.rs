@@ -297,7 +297,7 @@ fn same_tick_consistent_snapshot_across_phases() {
             .collect();
         assert!(
             changed.is_empty(),
-            "phase B (tick 1) should see EMPTY published — phase A's writes are pending only"
+            "phase B (tick 1) should see EMPTY published - phase A's writes are pending only"
         );
         Proposals::new()
     };
@@ -396,7 +396,7 @@ fn flush_events_is_explicit_boundary() {
         .with_reducer(lww_position)
         .with_system(spawn_pos);
 
-    // Direct phase.step — no schedule, no automatic flush.
+    // Direct phase.step - no schedule, no automatic flush.
     phase.step(&mut world);
 
     // Before flush: published is empty.

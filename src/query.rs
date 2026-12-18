@@ -25,7 +25,7 @@ pub struct Query<'w> {
 }
 
 /// One lifecycle-event filter on a [`Query`]. Tagged with the source buffer (published vs
-/// pending) and the event kind (added vs changed) — the same `QueryIter` code path
+/// pending) and the event kind (added vs changed) - the same `QueryIter` code path
 /// intersects against either buffer. Carries the resolved [`ComponentId`] so matching
 /// indexes the change-log buffer directly.
 #[derive(Clone, Copy)]
@@ -71,7 +71,7 @@ impl<'w> Query<'w> {
     }
 
     /// Narrows the query to entities where component `C` first appeared in the previous
-    /// tick (the `(None -> Some)` transition). Disjoint from [`changed`](Self::changed) —
+    /// tick (the `(None -> Some)` transition). Disjoint from [`changed`](Self::changed) -
     /// an entity that just got `C` this tick appears here, *not* in `changed`.
     ///
     /// # Panics
@@ -84,7 +84,7 @@ impl<'w> Query<'w> {
     }
 
     /// Narrows the query to entities whose component `C` was modified in the previous tick
-    /// (the `(Some -> Some)` transition). Disjoint from [`added`](Self::added) — an entity
+    /// (the `(Some -> Some)` transition). Disjoint from [`added`](Self::added) - an entity
     /// that just got `C` does not appear here.
     ///
     /// # Panics
@@ -193,8 +193,8 @@ impl<'w> IntoIterator for Query<'w> {
 ///
 /// `All` (no `with` filter) iterates every live entity by id. `Column` walks the
 /// smallest matching `with` column by **dense position**, so the slot is known when
-/// the view is yielded — that is what lets [`EntityView::get`] of the candidate type
-/// skip the `EntityId → slot` hash.
+/// the view is yielded - that is what lets [`EntityView::get`] of the candidate type
+/// skip the `EntityId -> slot` hash.
 enum Candidates<'w> {
     All(Box<dyn Iterator<Item = EntityId> + 'w>),
     /// Drawn from a lifecycle event set. Same shape as `All`, but each
@@ -265,7 +265,7 @@ impl<'w> QueryIter<'w> {
     /// Whether `entity` satisfies the `with` / `without` / event filters.
     ///
     /// The `with` / `without` constraints reduce to two mask tests against the
-    /// entity's component signature — flat in the number of filters. A candidate
+    /// entity's component signature - flat in the number of filters. A candidate
     /// pulled from a `with` column already has that column's bit set, so the
     /// `with_mask` test subsumes the "skip the candidate type" shortcut the
     /// per-column probe used to need.

@@ -1,8 +1,8 @@
 //! Dense, type-erased component columns.
 //!
 //! Each component type's column owns its `C` values inline in a `Vec<C>` (no
-//! per-value `Box`), with a parallel `Vec<EntityId>` mapping dense index → entity
-//! and a sparse `Vec<u32>` mapping entity index → dense slot. Storage grows by
+//! per-value `Box`), with a parallel `Vec<EntityId>` mapping dense index -> entity
+//! and a sparse `Vec<u32>` mapping entity index -> dense slot. Storage grows by
 //! amortized `Vec` growth, and the values of one type are contiguous in memory.
 //!
 //! The column is reached type-erased through [`ErasedColumn`] (the apply path has
@@ -23,7 +23,7 @@ pub(crate) trait ErasedColumn: Send + Sync {
     /// Inserts `value` for `entity`, overwriting any present value **in place**
     /// (no allocation, the previous value is dropped). Returns whether a value was
     /// already present. The apply path does not need the previous value, so it is
-    /// not returned here — see the inherent `TypedColumn::insert` for the
+    /// not returned here - see the inherent `TypedColumn::insert` for the
     /// previous-returning typed path.
     fn insert_erased(&mut self, entity: EntityId, value: AnyComponent) -> bool;
 
@@ -39,9 +39,9 @@ pub(crate) trait ErasedColumn: Send + Sync {
     /// Borrows the value at dense position `index` as `&dyn Any`.
     ///
     /// For the query dense-iteration fast path: when iterating a
-    /// column the dense slot is already known, so this skips the `EntityId → slot`
+    /// column the dense slot is already known, so this skips the `EntityId -> slot`
     /// hash that [`get_any`](Self::get_any) performs. Panics if `index` is out of
-    /// range — only ever called with a position the iterator just produced.
+    /// range - only ever called with a position the iterator just produced.
     fn get_any_at(&self, index: usize) -> &(dyn Any + Send + Sync);
 
     /// The dense slot for `entity`, or `None` if absent. The array-indexed sparse-set
@@ -69,7 +69,7 @@ const NONE: u32 = u32::MAX;
 /// `dense[slot]` belongs to `dense_entities[slot]`, and `sparse[entity.index()]` is
 /// that `slot` (or [`NONE`]). Every lookup validates `dense_entities[slot] == entity`
 /// so a stale id whose index was recycled is rejected by its generation. Stays dense
-/// under removal via `swap_remove` plus a sparse fix-up on the moved element — all
+/// under removal via `swap_remove` plus a sparse fix-up on the moved element - all
 /// array-indexed, no hashing.
 pub(crate) struct TypedColumn<C> {
     dense: Vec<C>,

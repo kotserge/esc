@@ -1,9 +1,9 @@
 //! Per-phase and per-step instrumentation reports handed back by
 //! [`Phase::step`](crate::Phase::step) and [`Schedule::step`](crate::Schedule::step).
 //!
-//! Two kinds of telemetry flow through one surface: **framework-measured** —
+//! Two kinds of telemetry flow through one surface: **framework-measured** -
 //! per-phase and per-step wall-clock plus the apply-pass counts each phase
-//! computes — and **consumer-derived** — values a registered producer computes
+//! computes - and **consumer-derived** - values a registered producer computes
 //! from the world (see [`Schedule::with_metric`](crate::Schedule::with_metric)).
 //!
 //! Reports are a pure read channel: producing them never alters what a step does.
@@ -20,7 +20,7 @@ use std::time::Duration;
 
 /// Per-phase counts plus the wall-clock time the phase took.
 ///
-/// Returned by [`Phase::step`](crate::Phase::step) (with `elapsed` zero — a phase
+/// Returned by [`Phase::step`](crate::Phase::step) (with `elapsed` zero - a phase
 /// does not time itself) and nested inside [`StepReport`] by
 /// [`Schedule::step`](crate::Schedule::step), which stamps the real `elapsed`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,13 +53,13 @@ impl PhaseReport {
     /// Wall-clock time this phase took.
     ///
     /// Zero for a report obtained by calling [`Phase::step`](crate::Phase::step)
-    /// directly — only [`Schedule::step`](crate::Schedule::step) measures and
+    /// directly - only [`Schedule::step`](crate::Schedule::step) measures and
     /// stamps the duration.
     pub fn elapsed(&self) -> Duration {
         self.elapsed
     }
 
-    /// Total proposals this phase collected from its systems — every `Set`,
+    /// Total proposals this phase collected from its systems - every `Set`,
     /// `Remove`, `Spawn`, and `Despawn`, counted before any are dropped for
     /// targeting a despawned or missing entity.
     pub fn proposals(&self) -> usize {
@@ -137,7 +137,7 @@ impl StepReport {
         }
     }
 
-    /// Wall-clock time the whole step took — every phase plus the per-phase
+    /// Wall-clock time the whole step took - every phase plus the per-phase
     /// bracketing overhead. Zero for a non-instrumented schedule.
     pub fn total(&self) -> Duration {
         self.total
@@ -145,7 +145,7 @@ impl StepReport {
 
     /// The report for the phase named `name`, or `None` if no such phase ran this
     /// step. If several phases share the name, the first match (in registration
-    /// order) wins — iterate [`phases`](Self::phases) to see every report.
+    /// order) wins - iterate [`phases`](Self::phases) to see every report.
     pub fn phase(&self, name: &str) -> Option<&PhaseReport> {
         self.phases.iter().find(|(n, _)| n == name).map(|(_, r)| r)
     }
@@ -156,7 +156,7 @@ impl StepReport {
     }
 
     /// The value produced this step by the metric of type `M`, or `None` if no
-    /// such metric is registered. One metric per type — see
+    /// such metric is registered. One metric per type - see
     /// [`Schedule::with_metric`](crate::Schedule::with_metric).
     pub fn metric<M: Any>(&self) -> Option<&M> {
         self.metrics
@@ -178,7 +178,7 @@ impl fmt::Debug for StepReport {
 /// A registered metric producer with its concrete return type erased, mirroring
 /// the `Erased*` pattern in `erased.rs`.
 pub(crate) trait ErasedMetric: Send + Sync {
-    /// The `TypeId` of the producer's return type — the key it occupies in a
+    /// The `TypeId` of the producer's return type - the key it occupies in a
     /// [`StepReport`].
     fn metric_type(&self) -> TypeId;
     /// Runs the producer against `world`, boxing its return value.

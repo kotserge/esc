@@ -1,10 +1,10 @@
-//! A phase — one full proposal/reduce/apply cycle owned by a [`Schedule`].
+//! A phase - one full proposal/reduce/apply cycle owned by a [`Schedule`].
 //!
 //! Each phase carries its own systems, reducers, and default strategy.
 //! [`Phase::step`] runs the systems, collects their proposals, drops those
 //! targeting despawned or missing entities, reduces the rest per
-//! `(component, entity)`, then applies despawns, reductions, and spawns —
-//! in that order — before returning.
+//! `(component, entity)`, then applies despawns, reductions, and spawns -
+//! in that order - before returning.
 //!
 //! A [`Schedule`](crate::Schedule) is an ordered list of phases; phases run
 //! sequentially, and phase B sees the fully-mutated world produced by phase A.
@@ -104,10 +104,10 @@ impl Phase {
 
     /// Enables concurrent execution of this phase's systems.
     ///
-    /// Defaults to off. When set, the phase's systems — mut and read alike — run
+    /// Defaults to off. When set, the phase's systems - mut and read alike - run
     /// concurrently inside `Phase::step` via rayon's work-stealing pool. The framework
     /// gives no order guarantee between systems; reducers must be order-independent
-    /// (see [`Reducer`](crate::Reducer)). Idempotent — calling twice has the same
+    /// (see [`Reducer`](crate::Reducer)). Idempotent - calling twice has the same
     /// effect as once. Composes with [`parallel_reduce`](Self::parallel_reduce).
     ///
     /// # When this helps vs hurts
@@ -126,7 +126,7 @@ impl Phase {
     /// Enables concurrent execution of this phase's reducer fan-out.
     ///
     /// Defaults to off. When set, each `(component, entity)` reduction group runs on its
-    /// own task inside `Phase::step`. Orthogonal to [`parallel`](Self::parallel) — use
+    /// own task inside `Phase::step`. Orthogonal to [`parallel`](Self::parallel) - use
     /// either, both, or neither. Idempotent.
     ///
     /// # When this helps vs hurts
@@ -153,7 +153,7 @@ impl Phase {
         self
     }
 
-    /// Registers a mutable system that receives `&mut R` for 1–4 declared
+    /// Registers a mutable system that receives `&mut R` for 1-4 declared
     /// resource types. The framework gives no ordering guarantees between
     /// systems on the same phase; if ordering matters, split into separate
     /// phases.
@@ -176,7 +176,7 @@ impl Phase {
     /// If the system (or any other system in this phase) panics, declared
     /// resources are restored to the world and the phase-scope lock is
     /// released before the panic propagates. The user's resource data may
-    /// still be logically inconsistent — that's the user's bug — but the
+    /// still be logically inconsistent - that's the user's bug - but the
     /// framework's structural state is.
     #[must_use]
     pub fn with_mut_system<S, M>(mut self, system: S) -> Self
@@ -228,10 +228,10 @@ impl Phase {
     ///
     /// Collects proposals from every system, drops those targeting despawned or
     /// missing entities, reduces the rest per `(component, entity)`, then applies
-    /// despawns, reductions, and spawns — in that order. Returns immediately if
+    /// despawns, reductions, and spawns - in that order. Returns immediately if
     /// the phase has no entries.
     ///
-    /// When [`parallel`](Self::parallel) is set, all systems — mut and read alike — run
+    /// When [`parallel`](Self::parallel) is set, all systems - mut and read alike - run
     /// concurrently via rayon's work-stealing pool; the framework gives no order
     /// guarantee between them. When [`parallel_reduce`](Self::parallel_reduce) is set,
     /// each reduction group runs on its own rayon task. Both default off; either may
@@ -240,7 +240,7 @@ impl Phase {
     /// # Reports
     /// Returns a [`PhaseReport`] of this step's apply-pass counts (proposals
     /// collected, spawns, despawns, reduction groups). The report's
-    /// [`elapsed`](PhaseReport::elapsed) is zero — a phase does not time itself;
+    /// [`elapsed`](PhaseReport::elapsed) is zero - a phase does not time itself;
     /// [`Schedule::step`](crate::Schedule::step) measures and stamps the duration.
     /// The counts are computed unconditionally but cost only O(1) reads of
     /// existing state plus one increment per collected proposal, so a direct
@@ -252,7 +252,7 @@ impl Phase {
     ///   Reducer coverage is validated up front, before despawns or any other
     ///   mutation, so this panic leaves the world exactly as the systems saw it.
     /// - Panics if this phase carries a reducer for a component type the world never
-    ///   registered — the reducer could otherwise never run, silently degrading to
+    ///   registered - the reducer could otherwise never run, silently degrading to
     ///   the default strategy (or to the missing-reducer panic, blaming the wrong
     ///   cause).
     /// - Panics if any mutable system on this phase declares `&mut R` but `R` is
@@ -269,7 +269,7 @@ impl Phase {
     /// can still leave the step's mutations partially applied.
     ///
     /// Under [`parallel`](Self::parallel), per-system mut resources are taken out of
-    /// the world before the fan-out and put back after join — including on panic. If
+    /// the world before the fan-out and put back after join - including on panic. If
     /// any parallel task panics, every other task is allowed to complete, every
     /// put-back runs, and only then is the first panic re-raised; subsequent panics
     /// are dropped. Under [`parallel_reduce`](Self::parallel_reduce) the same
@@ -286,7 +286,7 @@ impl Phase {
     /// by [`Schedule::step`](crate::Schedule::step)); the [`pending()`](crate::World::pending)
     /// reads expose them within the same tick. Direct out-of-`Phase::step` mutations on
     /// [`World`] (e.g. [`World::spawn`](crate::World::spawn) called between phases) are
-    /// silent — events describe the proposal pipeline's output only.
+    /// silent - events describe the proposal pipeline's output only.
     pub fn step(&self, world: &mut World) -> PhaseReport {
         if self.entries.is_empty() {
             return PhaseReport::counts(0, 0, 0, 0);
@@ -506,7 +506,7 @@ impl Phase {
             match next {
                 Some(value) => {
                     world.raw_insert_by_id(id, entity, value);
-                    // `was_update` is the pre-apply presence: update ⟹ changed, add ⟹ added.
+                    // `was_update` is the pre-apply presence: update => changed, add => added.
                     world.record_set_event_by_id(id, entity, was_update);
                 }
                 None => {
@@ -539,7 +539,7 @@ struct TypeBucket {
 
 /// One reduction group: every change for a single `(component, entity)` this step, with
 /// `was_update` recording whether the entity already held the component (its dense slot
-/// existed — an update) or is gaining it (an add). The reducer's pre-apply presence, and
+/// existed - an update) or is gaining it (an add). The reducer's pre-apply presence, and
 /// thus the added-vs-changed lifecycle split, follows from this flag.
 struct Grouped {
     id: ComponentId,
@@ -561,7 +561,7 @@ fn missing_reducer_panic(phase_name: &str, type_name: &str) -> ! {
 
 /// Reduces one group from its accumulated `changes` and pre-fetched `current`: picks the
 /// id-indexed reducer (falling back to the phase's default strategy), panicking and naming
-/// `type_name` when neither exists (unreachable in practice — `Phase::step` validates
+/// `type_name` when neither exists (unreachable in practice - `Phase::step` validates
 /// coverage before applying anything). Used by both the serial and parallel reduce paths.
 fn dispatch_reducer(
     id: ComponentId,
@@ -582,7 +582,7 @@ fn dispatch_reducer(
 }
 
 /// Drains a parallel join's results: collects every `Ok` in order, keeps the first `Err`, and
-/// re-raises it once all results are drained (subsequent panics are dropped — first one wins).
+/// re-raises it once all results are drained (subsequent panics are dropped - first one wins).
 /// Shared by the system and reduce fan-out paths.
 fn collect_or_resume_first_panic<T>(results: Vec<Result<T, Box<dyn Any + Send>>>) -> Vec<T> {
     let mut out = Vec::with_capacity(results.len());
@@ -601,7 +601,7 @@ fn collect_or_resume_first_panic<T>(results: Vec<Result<T, Box<dyn Any + Send>>>
 }
 
 /// Runs `entries` concurrently via rayon's work-stealing pool. Mut entries' resources are
-/// taken before fan-out and put back after join — including on panic — so the consistency
+/// taken before fan-out and put back after join - including on panic - so the consistency
 /// guarantee of [`Phase::step`] carries through to parallel mode. Returns per-entry
 /// `Proposals` in registration order; re-raises the first panic after every put-back has
 /// run.

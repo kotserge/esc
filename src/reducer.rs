@@ -1,4 +1,4 @@
-//! Reducers — collapse every proposed change to a component into its next value.
+//! Reducers - collapse every proposed change to a component into its next value.
 
 use crate::component::{Changes, Component};
 
@@ -11,7 +11,7 @@ pub trait Reducer<C: Component>: Send + Sync + 'static {
     /// Collapses `changes` against the `current` value.
     ///
     /// `changes` carries the proposed updates for this `(component, entity)` pair within
-    /// the phase. The framework makes **no** ordering guarantees about iteration order —
+    /// the phase. The framework makes **no** ordering guarantees about iteration order -
     /// reducers must be order-independent (commutative). Returns the next value, or
     /// `None` to leave the component absent.
     fn reduce(&self, current: Option<&C>, changes: Changes<C>) -> Option<C>;

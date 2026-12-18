@@ -1,4 +1,4 @@
-//! Components — the typed data attached to entities.
+//! Components - the typed data attached to entities.
 
 use crate::erased::AnyComponent;
 use std::any::{Any, TypeId};
@@ -12,7 +12,7 @@ impl<T: Any + Send + Sync> Component for T {}
 
 /// A dense, per-[`World`](crate::World) identifier for a registered component type,
 /// assigned sequentially by [`World::register`](crate::World::register). Used as the
-/// array index into the world's columns / signatures / change-log — the type-axis
+/// array index into the world's columns / signatures / change-log - the type-axis
 /// analog of [`EntityId`](crate::EntityId)'s entity-axis index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ComponentId(pub(crate) u16);
@@ -87,7 +87,7 @@ pub enum ComponentChange<C> {
 /// Unordered bag of [`ComponentChange`]s for one `(component, entity)` pair, passed to a
 /// [`Reducer`](crate::Reducer).
 ///
-/// The framework makes **no** ordering guarantees about iteration order — reducers must be
+/// The framework makes **no** ordering guarantees about iteration order - reducers must be
 /// order-independent (commutative). Two systems each proposing a write to the same pair may
 /// be observed in either order. The container exposes builder-style `push` / `extend` and
 /// iteration but no indexing, no `sort`, no `Deref<Target = Vec>`.

@@ -1,4 +1,4 @@
-//! Proposals — the only output a system produces.
+//! Proposals - the only output a system produces.
 
 use crate::{
     component::{Component, ComponentBundle},
@@ -46,7 +46,7 @@ impl Proposal {
 ///
 /// Carries **no** contract about iteration order. Two systems' proposals may interleave
 /// in any order before they reach a reducer; reducers must therefore be order-independent
-/// (commutative) — see [`Reducer`](crate::Reducer). The container exposes builder-style
+/// (commutative) - see [`Reducer`](crate::Reducer). The container exposes builder-style
 /// `push` / `extend` and iteration, but no indexing, no `sort`, no `Deref<Target = Vec>`:
 /// the shape is the contract.
 ///

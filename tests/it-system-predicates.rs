@@ -10,7 +10,7 @@ struct Counter(i32);
 
 struct Paused;
 
-// 1 — predicate true: wrapped system runs and contributes proposals
+// 1 - predicate true: wrapped system runs and contributes proposals
 
 #[test]
 fn predicate_true_runs_inner_system() {
@@ -31,7 +31,7 @@ fn predicate_true_runs_inner_system() {
     assert_eq!(world.get::<Counter>(e), Some(&Counter(5)));
 }
 
-// 2 — predicate false: wrapped system's body is not called, no proposals
+// 2 - predicate false: wrapped system's body is not called, no proposals
 
 #[test]
 fn predicate_false_skips_inner_system_body() {
@@ -62,7 +62,7 @@ fn predicate_false_skips_inner_system_body() {
     assert!(world.get::<Counter>(e).is_none());
 }
 
-// 3 — composes: .when().when() runs only when both predicates pass
+// 3 - composes: .when().when() runs only when both predicates pass
 
 #[test]
 fn nested_when_requires_all_predicates_true() {
@@ -94,7 +94,7 @@ fn nested_when_requires_all_predicates_true() {
     assert_eq!(world.get::<Counter>(e), Some(&Counter(7)));
 }
 
-// 4 — toggling the predicate between ticks alternates runs
+// 4 - toggling the predicate between ticks alternates runs
 
 #[test]
 fn predicate_toggles_per_tick() {
@@ -112,20 +112,20 @@ fn predicate_toggles_per_tick() {
             .with_system(bump.when(when_even)),
     );
 
-    // Counter starts at 0 (even) → bump runs → 1.
+    // Counter starts at 0 (even) -> bump runs -> 1.
     schedule.step(&mut world);
     assert_eq!(world.get::<Counter>(e), Some(&Counter(1)));
 
-    // Counter is 1 (odd) → bump skipped → still 1.
+    // Counter is 1 (odd) -> bump skipped -> still 1.
     schedule.step(&mut world);
     assert_eq!(world.get::<Counter>(e), Some(&Counter(1)));
 
-    // Counter is 1 (odd) again → skipped.
+    // Counter is 1 (odd) again -> skipped.
     schedule.step(&mut world);
     assert_eq!(world.get::<Counter>(e), Some(&Counter(1)));
 }
 
-// 5 — composes with Phase::parallel(): predicate fires per-system in parallel mode
+// 5 - composes with Phase::parallel(): predicate fires per-system in parallel mode
 
 #[test]
 fn composes_with_parallel() {

@@ -1,4 +1,4 @@
-//! Resources — type-keyed singletons stored on the world, read-only during a step.
+//! Resources - type-keyed singletons stored on the world, read-only during a step.
 
 use crate::erased::AnyResource;
 use std::any::{Any, TypeId};

@@ -79,7 +79,7 @@ fn last_write_wins_keeps_collection_order_within_a_system() {
 
 /// Adds and updates mix within one step across types. An update folds onto the prior
 /// value (the slot's `current`); an add starts from `None` (0). `e1` updates `Score` and
-/// adds `Tag`; `e2` adds `Score` and updates `Tag` — the routing must split them per pair.
+/// adds `Tag`; `e2` adds `Score` and updates `Tag` - the routing must split them per pair.
 #[test]
 fn add_and_update_mix_across_types_in_one_step() {
     let mut world = World::new()
@@ -139,8 +139,8 @@ fn set_to_entity_despawned_this_step_is_dropped() {
     assert_eq!(world.query().with::<Score>().into_iter().count(), 1);
 }
 
-/// The added-vs-changed split follows from the grouping path (update ⟹ changed,
-/// add ⟹ added), with no separate presence probe. `had` updates (changed), `gains` adds
+/// The added-vs-changed split follows from the grouping path (update => changed,
+/// add => added), with no separate presence probe. `had` updates (changed), `gains` adds
 /// (added), `loses` is removed.
 #[test]
 fn lifecycle_classifies_added_changed_removed_by_path() {

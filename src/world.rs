@@ -1,4 +1,4 @@
-//! The world — stores entities, their components, and world-level resources.
+//! The world - stores entities, their components, and world-level resources.
 
 use crate::{
     changelog::{ChangeLog, PendingEvents},
@@ -18,7 +18,7 @@ use std::any::{Any, TypeId};
 ///
 /// `type_ids` is a plain `Vec` probed linearly: a phase locks at most a handful of
 /// resources, and `assert_unlocked` runs on **every** `World::resource` read while the
-/// lock is held — a few `TypeId` compares beat a hash per read.
+/// lock is held - a few `TypeId` compares beat a hash per read.
 pub(crate) struct LockedResources {
     pub(crate) phase_name: String,
     pub(crate) type_ids: Vec<TypeId>,
@@ -73,7 +73,7 @@ pub(crate) struct GroupScratch {
 
 impl GroupScratch {
     /// Grows the scratch to cover `len` slots. Newly added slots read as epoch `0`,
-    /// which [`next_epoch`](Self::next_epoch) never returns — they are simply unseen.
+    /// which [`next_epoch`](Self::next_epoch) never returns - they are simply unseen.
     pub(crate) fn ensure(&mut self, len: usize) {
         if self.seen.len() < len {
             self.seen.resize(len, 0);
@@ -123,14 +123,14 @@ impl World {
 
     /// Registers component type `C`, assigning it a dense component id and
     /// creating its (empty) storage column. Idempotent. A component **must be
-    /// registered before it is used** in any way — reading, writing, querying, or
+    /// registered before it is used** in any way - reading, writing, querying, or
     /// tracking an unregistered type panics. The contract is that the set of
     /// component types is fixed at build time: a type the world was never told about
     /// is assumed not to exist in the simulation, so touching it is a programming
     /// error, not a silent "absent". Registration is idempotent.
     ///
     /// # Panics
-    /// Panics on the 65th distinct type registered — the query signature is a 64-bit
+    /// Panics on the 65th distinct type registered - the query signature is a 64-bit
     /// mask, so a world holds at most 64 component types.
     ///
     /// ```
@@ -166,7 +166,7 @@ impl World {
     }
 
     /// The [`ComponentId`] for `type_id`, or `None` if the type is not registered.
-    /// Binary search over the sorted registry — the hot resolution on every typed
+    /// Binary search over the sorted registry - the hot resolution on every typed
     /// access path that names `C` (see the `registry` field note).
     pub(crate) fn component_id(&self, type_id: TypeId) -> Option<ComponentId> {
         self.registry
@@ -175,7 +175,7 @@ impl World {
             .map(|slot| self.registry[slot].1)
     }
 
-    /// `entity`'s component signature — a `u64` bitmask with bit `id` set iff the
+    /// `entity`'s component signature - a `u64` bitmask with bit `id` set iff the
     /// entity has the component with that [`ComponentId`]. An entity with no
     /// components (or one whose index has never been written) reads as `0`.
     pub(crate) fn signature(&self, entity: EntityId) -> u64 {
@@ -207,7 +207,7 @@ impl World {
     }
 
     /// The [`ComponentId`] for `C`, panicking if `C` has not been registered. Every
-    /// access path that names `C` — read, write, query, or track — resolves through
+    /// access path that names `C` - read, write, query, or track - resolves through
     /// here, so an unregistered type fails fast with a message naming it.
     pub(crate) fn require_component_id<C: Component>(&self) -> ComponentId {
         self.component_id(TypeId::of::<C>()).unwrap_or_else(|| {
@@ -262,9 +262,9 @@ impl World {
     ///
     /// After calling this, [`Phase::step`](crate::Phase::step) records `added` / `changed`
     /// / `removed` transitions for `C` into the world's change log. The corresponding read
-    /// methods on `World` and [`Query`](crate::Query) — [`Self::removed`], [`Query::added`],
-    /// [`Query::changed`] (and their [`Self::pending`] siblings) — then return non-panicking
-    /// iterators; reads on a type that has not been tracked panic. Tracking is idempotent —
+    /// methods on `World` and [`Query`](crate::Query) - [`Self::removed`], [`Query::added`],
+    /// [`Query::changed`] (and their [`Self::pending`] siblings) - then return non-panicking
+    /// iterators; reads on a type that has not been tracked panic. Tracking is idempotent -
     /// calling twice for the same type is a no-op.
     ///
     /// Entity-level [`Self::spawned`] / [`Self::despawned`] events are always tracked and
@@ -275,7 +275,7 @@ impl World {
     /// actually reads.
     ///
     /// # Panics
-    /// Panics if `C` was not first registered via [`register`](Self::register) — you
+    /// Panics if `C` was not first registered via [`register`](Self::register) - you
     /// cannot track a type the world does not know about.
     ///
     /// ```
@@ -338,7 +338,7 @@ impl World {
 
     /// Mutably borrows the resource of type `R`, or `None` if none was inserted.
     ///
-    /// Intended for setup and teardown outside of [`Phase::step`](crate::Phase::step) —
+    /// Intended for setup and teardown outside of [`Phase::step`](crate::Phase::step) -
     /// systems running inside a phase receive `&mut R` through the per-phase
     /// mutable-system builder on [`Phase`](crate::Phase).
     ///
@@ -354,7 +354,7 @@ impl World {
         self.resources.remove::<R>()
     }
 
-    /// Whether a resource of type `R` is present. Bypasses the phase lock check —
+    /// Whether a resource of type `R` is present. Bypasses the phase lock check -
     /// used by the pre-take validation, which runs while the lock is held.
     pub(crate) fn has_resource<R: Resource>(&self) -> bool {
         self.resources.get::<R>().is_some()
@@ -399,7 +399,7 @@ impl World {
     /// entity-level `spawned` event plus a per-type `added` event for every tracked
     /// component in the bundle. Each part's [`ComponentId`] is resolved once and shared
     /// by the insert and the event check, so no per-spawn `TypeId` collection is needed.
-    /// Direct `World::spawn` stays silent by design — events describe the
+    /// Direct `World::spawn` stays silent by design - events describe the
     /// proposal pipeline's output only.
     pub(crate) fn spawn_recorded(&mut self, bundle: ComponentBundle) -> EntityId {
         let entity = self.allocate_id();
@@ -420,8 +420,8 @@ impl World {
     ///
     /// Recycles the entity's index for reuse with a bumped generation. A stale copy
     /// of `entity` held past this call never aliases the next occupant of the index
-    /// (its generation no longer matches). Despawning an id that is not live — a
-    /// stale id, or a second despawn — is a no-op (and must be, so the index is not
+    /// (its generation no longer matches). Despawning an id that is not live - a
+    /// stale id, or a second despawn - is a no-op (and must be, so the index is not
     /// freed twice).
     pub fn despawn(&mut self, entity: EntityId) {
         if !self.exists(entity) {
@@ -461,12 +461,12 @@ impl World {
             .map(|(i, _)| EntityId::new(i as u32, self.generations[i]))
     }
 
-    /// Iterates the ids of entities that lost component `C` in the previous tick —
+    /// Iterates the ids of entities that lost component `C` in the previous tick -
     /// either via a `Remove` proposal or via despawn of an entity that had `C`.
     ///
     /// Returns an empty iterator when nothing matches. Direct out-of-`Phase::step`
     /// mutations (e.g. [`Self::despawn`] called between phases or during setup) are
-    /// silent — events describe the proposal pipeline's output, not arbitrary world
+    /// silent - events describe the proposal pipeline's output, not arbitrary world
     /// mutations. For the in-progress current-tick view see
     /// [`Self::pending`]`().removed::<C>()`.
     ///
@@ -519,7 +519,7 @@ impl World {
     ///
     /// # Panics
     /// Panics if `C` was not registered via [`register`](Self::register), or if
-    /// `entity` is not live — a stale id whose index was recycled would otherwise
+    /// `entity` is not live - a stale id whose index was recycled would otherwise
     /// silently corrupt the new occupant's storage, so writing through a dead id is
     /// a programming error, consistent with the unregistered-type panics.
     pub fn insert<C: Component>(&mut self, entity: EntityId, component: C) -> Option<C> {
@@ -580,7 +580,7 @@ impl World {
     }
 
     /// Borrows `entity`'s value in the column with [`ComponentId`] `id`, or `None` if
-    /// absent. The reduce pass's `current` fetch, by id — no `TypeId` hash per group.
+    /// absent. The reduce pass's `current` fetch, by id - no `TypeId` hash per group.
     pub(crate) fn raw_get_by_id(
         &self,
         id: ComponentId,
@@ -611,7 +611,7 @@ impl World {
         removed
     }
 
-    /// Records the lifecycle events for a despawn — per-tracked-type `removed` for every
+    /// Records the lifecycle events for a despawn - per-tracked-type `removed` for every
     /// tracked component the entity has, plus the entity-level `despawned`.
     ///
     /// Which tracked components the entity holds is read directly off its signature:
@@ -639,7 +639,7 @@ impl World {
     /// phase: an entity that gained the component in an earlier phase of this tick and is
     /// set again in a later phase stays *added* ("born this tick and then modified" is
     /// still just added for the tick's readers), and one that was changed, removed, and
-    /// re-set within the tick stays *changed*. `removed` may overlap either set — a
+    /// re-set within the tick stays *changed*. `removed` may overlap either set - a
     /// transient loss within the tick stays visible to `removed` readers.
     pub(crate) fn record_set_event_by_id(
         &mut self,

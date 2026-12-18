@@ -10,7 +10,7 @@ use std::fmt;
 /// Internally the `u64` packs a recyclable `index` (low 32 bits) and a `generation`
 /// (high 32 bits): [`World::despawn`](crate::World::despawn) frees the index and bumps
 /// its generation, so a stale id held past despawn never aliases the entity that later
-/// reuses the index. This layout is `pub(crate)` — the public token stays opaque.
+/// reuses the index. This layout is `pub(crate)` - the public token stays opaque.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntityId(pub(crate) u64);
 

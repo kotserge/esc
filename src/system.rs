@@ -1,4 +1,4 @@
-//! Systems — read-only logic that inspects the world and proposes changes.
+//! Systems - read-only logic that inspects the world and proposes changes.
 
 use crate::{proposal::Proposals, world::World};
 

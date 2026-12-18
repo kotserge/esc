@@ -2,8 +2,8 @@
 //!
 //! A component type must be registered before it is used in any way, and
 //! registration is per-world. An unregistered type is assumed not to exist in the
-//! simulation, so every path that names it — reads, checks, writes, proposals, and
-//! tracking — panics rather than silently treating the type as absent.
+//! simulation, so every path that names it - reads, checks, writes, proposals, and
+//! tracking - panics rather than silently treating the type as absent.
 
 use esc::prelude::*;
 

@@ -1,4 +1,4 @@
-//! The schedule — an ordered list of [`Phase`]s, each a full step cycle.
+//! The schedule - an ordered list of [`Phase`]s, each a full step cycle.
 
 use crate::report::{ErasedMetric, MetricFn, StepReport};
 use crate::{phase::Phase, world::World};
@@ -34,7 +34,7 @@ impl Schedule {
     /// Appends a phase. Phases run in registration order; the framework will not
     /// reorder them.
     ///
-    /// Phase names are not required to be unique — two phases may share one. Name
+    /// Phase names are not required to be unique - two phases may share one. Name
     /// lookups on the resulting report ([`StepReport::phase`](crate::StepReport::phase))
     /// return the **first** phase with the given name; give phases distinct names if
     /// per-phase telemetry must be distinguishable.
@@ -64,7 +64,7 @@ impl Schedule {
     ///
     /// Metrics are keyed by their return type `M`: registering a second producer
     /// for the same `M` replaces the first (last registration wins). Two metrics
-    /// that would share a type need distinct newtypes — the same discipline
+    /// that would share a type need distinct newtypes - the same discipline
     /// [`Resource`](crate::Resource) imposes. Producers receive `&World` only and
     /// must not depend on one another (they see the world, not each other's
     /// output). Registering any metric implies [`instrumented`](Self::instrumented).
@@ -84,7 +84,7 @@ impl Schedule {
     /// Runs every phase in turn against `world`, returning a [`StepReport`].
     ///
     /// Each phase is a full step cycle: its systems run, their proposals are
-    /// collected, then despawn-before-reduce-before-spawn is applied — before
+    /// collected, then despawn-before-reduce-before-spawn is applied - before
     /// the next phase begins.
     ///
     /// Each call begins by publishing the lifecycle events accumulated during
@@ -98,8 +98,8 @@ impl Schedule {
     /// with [`Instant`] to stamp its [`PhaseReport::elapsed`](crate::PhaseReport::elapsed),
     /// times the whole step, then runs every registered metric producer once
     /// against the now fully-applied, unlocked world and stores its value in the
-    /// returned report. Otherwise it takes the bare path — no clock reads, no
-    /// allocation — and returns [`StepReport::default`] (empty).
+    /// returned report. Otherwise it takes the bare path - no clock reads, no
+    /// allocation - and returns [`StepReport::default`] (empty).
     ///
     /// # Panics
     /// Panics if any phase's reduce pass cannot resolve a proposal; see

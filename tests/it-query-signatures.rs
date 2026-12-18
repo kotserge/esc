@@ -1,8 +1,8 @@
 //! Bitset-signature query coverage.
 //!
 //! `with` / `without` filters reduce to `u64` mask tests against each entity's
-//! component signature. These pin the entity sets the mask path returns — including multi-`with`, mixed `with`/`without`, the
-//! lenient handling of unregistered types — and that the 64-type signature cap is
+//! component signature. These pin the entity sets the mask path returns - including multi-`with`, mixed `with`/`without`, the
+//! lenient handling of unregistered types - and that the 64-type signature cap is
 //! enforced on registration.
 
 use esc::prelude::*;
@@ -14,7 +14,7 @@ struct A;
 struct B;
 #[derive(Clone, Copy)]
 struct C;
-// Deliberately never registered — exercises the lenient-read path.
+// Deliberately never registered - exercises the lenient-read path.
 struct Unregistered;
 
 fn world() -> World {
@@ -76,7 +76,7 @@ fn without_only_includes_componentless_entities() {
     let a_only = world.spawn(ComponentBundle::new().with(A));
     let _b_only = world.spawn(ComponentBundle::new().with(B));
 
-    // Everything that lacks B — including the entity with no components at all.
+    // Everything that lacks B - including the entity with no components at all.
     assert_eq!(
         ids(world.query().without::<B>()),
         HashSet::from([empty, a_only])
@@ -112,7 +112,7 @@ macro_rules! register_markers {
     };
 }
 
-/// Registers `Marker<0>..=Marker<63>` — exactly fills the 64-bit signature.
+/// Registers `Marker<0>..=Marker<63>` - exactly fills the 64-bit signature.
 fn register_all_64(world: &mut World) {
     register_markers!(world;
         0  1  2  3  4  5  6  7  8  9

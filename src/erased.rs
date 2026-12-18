@@ -148,7 +148,7 @@ mod sealed {
 /// implement it. Users obtain an `Arc<dyn ErasedMutSystem>` exclusively through
 /// [`IntoErasedMutSystem::into_erased`].
 ///
-/// The three-method shape — `take_resources`, `run_taken`, `put_back` — lets the caller
+/// The three-method shape - `take_resources`, `run_taken`, `put_back` - lets the caller
 /// drive the take/run/put-back cycle from the outside. That separation is what makes
 /// running mut systems concurrently with read-only systems possible: the executor takes
 /// every mut system's declared resources up front, fans every system out, and walks the
@@ -161,7 +161,7 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     ///
     /// # Panics
     /// Panics if any declared resource is absent (the message names the phase and the
-    /// missing type). The panic fires **before any resource is removed** — every
+    /// missing type). The panic fires **before any resource is removed** - every
     /// declared type is validated first, so the world is untouched on unwind (a
     /// partial take would drop the already-removed resources).
     fn take_resources(&self, world: &mut World, phase_name: &str) -> Box<dyn Any + Send>;
@@ -172,8 +172,8 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     fn run_taken(&self, world: &World, taken: &mut dyn Any) -> Proposals;
 
     /// Returns the resources in `taken` to `world`. Must be called for every bag produced
-    /// by [`take_resources`](Self::take_resources) — including on panic during
-    /// [`run_taken`](Self::run_taken) — so the consistency invariant holds.
+    /// by [`take_resources`](Self::take_resources) - including on panic during
+    /// [`run_taken`](Self::run_taken) - so the consistency invariant holds.
     fn put_back(&self, world: &mut World, taken: Box<dyn Any + Send>);
 
     /// The `TypeId`s of every resource the system declares `&mut` access to,
@@ -181,7 +181,7 @@ pub trait ErasedMutSystem: sealed::Sealed + Send + Sync {
     fn resource_type_ids(&self) -> &'static [TypeId];
 
     /// The type names matching [`resource_type_ids`](Self::resource_type_ids),
-    /// index for index — so registration-time panics can name the colliding type.
+    /// index for index - so registration-time panics can name the colliding type.
     /// Allocates; only called from the phase builder, never on the step path.
     fn resource_type_names(&self) -> Vec<&'static str>;
 }
@@ -210,10 +210,10 @@ fn take_or_panic<R: Resource>(world: &mut World, phase_name: &str) -> R {
 }
 
 /// Generates an `ErasedMut`*N* wrapper plus its `ErasedMutSystem` and `IntoErasedMutSystem`
-/// impls for an arity of 1–4 declared `&mut R` resources. Each invocation lists the resource
+/// impls for an arity of 1-4 declared `&mut R` resources. Each invocation lists the resource
 /// type parameters paired with the binding used for the taken value, e.g.
 /// `impl_erased_mut!(ErasedMut2, R1 r1, R2 r2)`. The arities differ only in that list, so the
-/// take → run → put-back cycle, the `TYPE_IDS` table, and the blanket `into_erased` are
+/// take -> run -> put-back cycle, the `TYPE_IDS` table, and the blanket `into_erased` are
 /// written once here.
 macro_rules! impl_erased_mut {
     ($name:ident, $($R:ident $r:ident),+) => {
@@ -293,7 +293,7 @@ impl_erased_mut!(ErasedMut4, R1 r1, R2 r2, R3 r3, R4 r4);
 /// Converts a user mutable-system function into the type-erased form a [`Phase`](crate::Phase)
 /// stores.
 ///
-/// Blanket-implemented for plain functions and closures with 1–4 `&mut R` parameters:
+/// Blanket-implemented for plain functions and closures with 1-4 `&mut R` parameters:
 /// `Fn(&World, &mut R1) -> Proposals`, `Fn(&World, &mut R1, &mut R2) -> Proposals`,
 /// `Fn(&World, &mut R1, &mut R2, &mut R3) -> Proposals`, and four. The `Marker` type
 /// parameter exists only to disambiguate the per-arity impls; users never name it.
@@ -340,7 +340,7 @@ mod tests {
         ErasedChange::Set(Box::new(n))
     }
 
-    /// The `u64` payload of a `Set`, or `None` for a `Remove` — for order checks.
+    /// The `u64` payload of a `Set`, or `None` for a `Remove` - for order checks.
     fn val(change: ErasedChange) -> Option<u64> {
         match change {
             ErasedChange::Set(b) => Some(*b.downcast::<u64>().unwrap()),

@@ -219,7 +219,7 @@ fn parallel_mut_panic_restores_all_resources_and_releases_lock() {
     assert!(world.resource::<Counter>().is_some());
     assert!(world.resource::<Other>().is_some());
 
-    // Lock released — a fresh step on a non-conflicting resource works.
+    // Lock released - a fresh step on a non-conflicting resource works.
     let bump_counter = |_w: &World, c: &mut Counter| {
         c.0 = 99;
         Proposals::new()

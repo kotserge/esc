@@ -16,7 +16,7 @@ use std::collections::HashSet;
 /// `added` and `changed` are disjoint by construction over the whole tick window, across
 /// phases: the apply step writes to one or the other based on the pre-apply presence of
 /// the component, and re-sets later in the same tick keep the entity in its original set
-/// (see `World::record_set_event_by_id`). `removed` may overlap either — an entity that
+/// (see `World::record_set_event_by_id`). `removed` may overlap either - an entity that
 /// transiently lost the component within the tick stays visible to `removed` readers.
 #[derive(Default)]
 pub(crate) struct ComponentEvents {
@@ -87,7 +87,7 @@ impl ChangeLog {
 ///
 /// Obtained from [`World::pending`]. Mirrors the bare reads on `World` (`removed`,
 /// `despawned`, `spawned`), but every method reads from the `pending` buffer instead of
-/// `published` — exposing writes that the current tick's earlier phases have produced
+/// `published` - exposing writes that the current tick's earlier phases have produced
 /// but that have not yet been published.
 ///
 /// The two read surfaces are disjoint by construction; a consumer that wants both

@@ -309,7 +309,7 @@ fn consistency_on_read_system_panic_releases_lock() {
     assert!(result.is_err());
     assert!(world.resource::<R1>().is_some(), "R1 must be restored");
 
-    // Lock was released — a fresh step on a different mut resource succeeds.
+    // Lock was released - a fresh step on a different mut resource succeeds.
     let touch_r2 = |_w: &World, r: &mut R2| {
         r.0 = 99;
         Proposals::new()

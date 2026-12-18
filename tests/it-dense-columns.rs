@@ -204,7 +204,7 @@ fn dense_iteration_fast_path_matches_world_get_after_churn() {
         assert_eq!(fast, slow);
         seen += 1;
     }
-    assert_eq!(seen, 4); // 6 spawned − 2 despawned
+    assert_eq!(seen, 4); // 6 spawned - 2 despawned
 }
 
 #[test]
