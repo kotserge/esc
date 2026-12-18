@@ -1,7 +1,7 @@
 //! The world — stores entities, their components, and world-level resources.
 
 use crate::{
-    change_log::{ChangeLog, PendingEvents},
+    changelog::{ChangeLog, PendingEvents},
     column::{ErasedColumn, TypedColumn},
     component::{Component, ComponentBundle, ComponentId, MAX_COMPONENTS},
     entity::EntityId,

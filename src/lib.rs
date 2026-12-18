@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 
-mod change_log;
+mod changelog;
 mod column;
 mod component;
 mod entity;
@@ -22,7 +22,7 @@ pub use crate::prelude::*;
 
 /// Re-exports the full public API for `use esc::prelude::*;`.
 pub mod prelude {
-    pub use crate::change_log::PendingEvents;
+    pub use crate::changelog::PendingEvents;
     pub use crate::component::{Changes, Component, ComponentBundle, ComponentChange};
     pub use crate::entity::EntityId;
     pub use crate::erased::IntoErasedMutSystem;
